@@ -28,7 +28,9 @@ import {
 } from "./project";
 import "./workbench.css";
 import "./comparison.css";
+import "./balance-tools.css";
 import { Comparison } from "./comparison";
+import { BalanceTools } from "./balance-tools";
 import { buildZip, readZip, type ZipFileEntry } from "./zip";
 const esc = (v: unknown) =>
   String(v ?? "").replace(
@@ -112,8 +114,18 @@ type Path = (string | number)[];
 export class Workbench {
   private root: HTMLElement | null = null;
   project: EditorProject;
-  private tab: "characters" | "floors" | "skills" | "setup" | "strategy" | "analysis" = "characters";
+  private tab:
+    | "characters"
+    | "floors"
+    | "skills"
+    | "setup"
+    | "strategy"
+    | "analysis"
+    | "overview"
+    | "audit"
+    | "diff" = "characters";
   private readonly comparison: Comparison;
+  private readonly balanceTools: BalanceTools;
   private character = "hero";
   private action = "swift";
   private query = "";
@@ -136,6 +148,40 @@ export class Workbench {
     this.baseConfig = baseConfig;
     this.baselineHash = fingerprint(baseConfig);
     this.comparison = new Comparison(baseConfig,focus=>this.updateComparison(focus),notify,(source,name)=>this.download(source,name),(config,setup)=>onPlay(config,setup,clone(this.project.sprites??{})),onReview);
+    this.balanceTools = new BalanceTools(
+      baseConfig,
+      () => this.updateTools(),
+      notify,
+      (data, name) => this.download(data, name),
+      (floor) => {
+        this.project.setup.floor = floor;
+        this.group = 0;
+        this.tab = "floors";
+        this.render();
+        void this.save();
+      },
+      (id) => {
+        this.character = id;
+        this.tab = "characters";
+        this.render();
+      },
+      (id) => {
+        this.action = id;
+        this.tab = "skills";
+        this.render();
+      },
+      (mutator, msg) => {
+        const dynMsg = mutator(this.project.source as Record<string, unknown>);
+        if (this.tab === "overview" || this.tab === "audit" || this.tab === "diff") {
+          this.updateTools();
+        } else {
+          this.render();
+        }
+        void this.save();
+        const notice = dynMsg || msg;
+        if (notice) this.notify(notice);
+      },
+    );
   }
   async load() {
     try {
@@ -185,10 +231,61 @@ export class Workbench {
     if(focus==="detail"&&results){const detail=host.querySelector("#sim-floor-detail");if(detail)results.scrollTop+=detail.getBoundingClientRect().top-results.getBoundingClientRect().top;}
     if(input)host.querySelector<HTMLElement>(`[data-sim="${CSS.escape(input)}"]${floor?`[data-floor="${CSS.escape(floor)}"]`:""}`)?.focus({preventScroll:true});
   }
+  private renderToolsHtml(): string {
+    const cfg = this.config();
+    if (this.tab === "overview") return this.balanceTools.renderOverview(cfg);
+    if (this.tab === "audit") return this.balanceTools.renderAudit(cfg);
+    if (this.tab === "diff") return this.balanceTools.renderDiff(cfg);
+    return "";
+  }
+  private updateTools() {
+    const host = this.root?.isConnected
+      ? this.root.querySelector<HTMLElement>("#wb-tools")
+      : null;
+    if (!host) {
+      this.updateStatus();
+      return;
+    }
+    const bodyScroll = this.root?.querySelector(".wb-tools-body")?.scrollTop ?? 0;
+    const floorScroll = host.querySelector(".bt-floor-scroll")?.scrollTop ?? 0;
+    const open = [...host.querySelectorAll("details")].map((el) => el.open);
+    const active =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const activeAttr = active?.dataset.btEcon
+      ? `[data-bt-econ="${CSS.escape(active.dataset.btEcon)}"]`
+      : active?.dataset.btOffer
+        ? `[data-bt-offer="${CSS.escape(active.dataset.btOffer)}"]`
+        : active?.dataset.btInput
+          ? `[data-bt-input="${CSS.escape(active.dataset.btInput)}"]`
+          : null;
+    host.innerHTML = this.renderToolsHtml();
+    const body = this.root?.querySelector(".wb-tools-body");
+    if (body) body.scrollTop = bodyScroll;
+    const fWrap = host.querySelector(".bt-floor-scroll");
+    if (fWrap) fWrap.scrollTop = floorScroll;
+    host.querySelectorAll("details").forEach((el, i) => {
+      if (i < open.length) el.open = open[i]!;
+    });
+    if (activeAttr) {
+      host.querySelector<HTMLElement>(activeAttr)?.focus({ preventScroll: true });
+    }
+    this.updateStatus();
+  }
   attach(root: HTMLElement) {
     this.root = root;
     this.render();
     root.addEventListener("click", (e) => {
+      const bt = (e.target as Element).closest<HTMLElement>("[data-bt-action]");
+      if (bt) {
+        if (!(bt instanceof HTMLButtonElement) || !bt.disabled) {
+          this.balanceTools.handleAction(
+            bt.dataset.btAction!,
+            bt.dataset.id,
+            this.config(),
+          );
+        }
+        return;
+      }
       const simulation=(e.target as Element).closest<HTMLElement>("[data-sim-action]");
       if(simulation){
         if(!(simulation instanceof HTMLButtonElement)||!simulation.disabled)this.comparison.action(simulation.dataset.simAction!,this.project.source,this.project.setup,simulation.dataset.id);
@@ -280,14 +377,27 @@ export class Workbench {
     if (floorTab) {
       floorTab.innerHTML = `关卡 · ${this.config().Floors.length}${brokenFloors.length ? ` <span class="wb-tab-badge-error">${brokenFloors.length}待修</span>` : ""}`;
     }
+    const diffCount = this.balanceTools.computeDiff(this.lastValid).length;
+    const diffTab = this.root.querySelector<HTMLButtonElement>('[data-wb="diff"]');
+    if (diffTab) {
+      diffTab.textContent = `改动 · ${diffCount}`;
+      diffTab.classList.toggle("wb-has-diff", diffCount > 0);
+    }
     const strict =
       result.warnings.length && this.project.setup.skillPolicy === "strict";
     const currentFloorBroken = brokenFloors.some((b) => b.floor === this.project.setup.floor);
+    const isToolTab =
+      this.tab === "analysis" ||
+      this.tab === "overview" ||
+      this.tab === "audit" ||
+      this.tab === "diff";
     if (validation) {
       if (result.errors.length) {
         validation.innerHTML = `<b>配置有误，暂不能 Play</b><p>${result.errors.map(esc).join("<br>")}</p>`;
       } else if (this.tab === "analysis") {
         validation.innerHTML = `<b>✓ 草稿结构校验通过</b><span>运行前校验全部批测关卡；单关Play仍使用测试设置的当前关卡。</span>`;
+      } else if (this.tab === "overview" || this.tab === "audit" || this.tab === "diff") {
+        validation.innerHTML = `<b>✓ 数值验证工具就绪</b><span>${currentSpeciesCount + 2}角色 · ${this.config().Floors.length}关 · 较仓库基线有 ${diffCount} 项数值改动</span>`;
       } else if (strict) {
         validation.innerHTML = `<b>所选关卡有未迁移功能</b><p>切换到“数值与已实现技能”可独立测试。</p>`;
       } else if (brokenFloors.length) {
@@ -297,7 +407,7 @@ export class Workbench {
         validation.innerHTML = `<b>✓ 配置校验通过</b><span>${currentSpeciesCount + 2}角色 · ${this.config().Floors.length}关 · ${result.warnings.length}项未迁移功能${result.warnings.length ? "将在测试中停用" : ""}</span>`;
       }
     }
-    const isInvalid = !!result.errors.length || (this.tab !== "analysis" && !!strict) || currentFloorBroken;
+    const isInvalid = !!result.errors.length || (!isToolTab && !!strict) || currentFloorBroken;
     validation?.classList.toggle("invalid", isInvalid);
     this.root
       .querySelectorAll<HTMLButtonElement>('[data-wb="play"],[data-wb="export-godot"]')
@@ -680,7 +790,10 @@ export class Workbench {
       this.config().Species
     ).length;
     const brokenFloors = getBrokenFloors(this.project.source);
-    this.root.innerHTML = `<section class="workbench"><div class="wb-toolbar"><div><strong>配置工作台</strong></div><div class="wb-actions"><button data-wb="save">保存草稿</button><button data-wb="export-zip" class="primary-zip">导出工程 (ZIP)</button><button data-wb="import">导入</button>${this.tab !== "strategy" ? '<button data-wb="export-godot">导出Godot试跑</button>' : ""}${this.tab !== "strategy" ? `<button data-wb="import-record">导入测试记录</button><button data-wb="play" class="primary">▶ Play 第${this.project.setup.floor}关</button>` : ""}</div></div><div class="wb-tabs"><button data-wb="characters" class="${this.tab === "characters" ? "active" : ""}">角色 · ${currentSpeciesCount + 2}</button><button data-wb="floors" class="${this.tab === "floors" ? "active" : ""}">关卡 · ${this.config().Floors.length}${brokenFloors.length ? ` <span class="wb-tab-badge-error">${brokenFloors.length}待修</span>` : ""}</button><button data-wb="skills" class="${this.tab === "skills" ? "active" : ""}">技能 · ${this.skillOptions().length}</button><button data-wb="setup" class="${this.tab === "setup" ? "active" : ""}">测试设置</button><button data-wb="strategy" class="${this.tab === "strategy" ? "active" : ""}">战斗策略</button><button data-wb="analysis" class="${this.tab === "analysis" ? "active" : ""}">批量对比</button><button data-wb="reset-all" class="wb-reset">恢复全部基线</button></div><div id="wb-validation" class="wb-validation" role="status"></div><div class="wb-body ${this.tab === "analysis" ? "wb-analysis-body" : this.tab === "strategy" ? "wb-strategy-body" : ""}">${this.tab === "strategy" ? renderStrategy(this.project.setup,id=>this.name(id)) : this.tab === "analysis" ? `<div id="wb-comparison">${this.comparison.render(this.project.setup,this.project.source)}</div>` : `${this.tab === "setup" ? "" : `<aside class="wb-sidebar">${this.tab === "characters" ? `<div class="wb-sidebar-header"><label class="wb-search"><span>查找角色</span><input id="wb-search" placeholder="名称 / ID" value="${esc(this.query)}"></label><button data-wb="add-character" class="wb-add-character-btn" aria-label="＋ 新增怪兽">＋ 新增怪兽</button></div>` : `<p class="wb-help">${this.tab==="skills"?"选择技能，修改参数后 Play 测试。":"点击关卡即可选择测试目标；不需要先通关。"}</p>`}<div id="wb-list">${this.list()}</div></aside>`}<div class="wb-inspector">${this.tab === "characters" ? this.characters() : this.tab === "floors" ? this.floors() : this.tab === "skills" ? this.skills() : this.setup()}${(this.tab === "characters" || this.tab === "floors") ? `<button class="wb-compact-reset" data-wb="${this.tab === "characters" ? "reset-character" : "reset-floor"}">${this.tab === "characters" ? "恢复此角色基线" : "恢复本关基线"}</button>` : ""}<button class="wb-compact-reset" data-wb="reset-all">恢复全部基线</button></div><aside id="wb-preview" class="wb-preview"></aside>`}</div><div class="wb-footer"><span id="wb-save-status">${this.status}</span> · 草稿仅保存在此浏览器；支持导出全量ZIP（含配表、工程与贴图素材）或导入。测试与正式进度分开。</div></section>`;
+    const diffCount = this.balanceTools.computeDiff(this.config()).length;
+    const isBtTab =
+      this.tab === "overview" || this.tab === "audit" || this.tab === "diff";
+    this.root.innerHTML = `<section class="workbench"><div class="wb-toolbar"><div><strong>配置工作台</strong></div><div class="wb-actions"><button data-wb="save">保存草稿</button><button data-wb="export-zip" class="primary-zip">导出工程 (ZIP)</button><button data-wb="import">导入</button>${this.tab !== "strategy" ? '<button data-wb="export-godot">导出Godot试跑</button>' : ""}${this.tab !== "strategy" ? `<button data-wb="import-record">导入测试记录</button><button data-wb="play" class="primary">▶ Play 第${this.project.setup.floor}关</button>` : ""}</div></div><div class="wb-tabs"><button data-wb="characters" class="${this.tab === "characters" ? "active" : ""}">角色 · ${currentSpeciesCount + 2}</button><button data-wb="floors" class="${this.tab === "floors" ? "active" : ""}">关卡 · ${this.config().Floors.length}${brokenFloors.length ? ` <span class="wb-tab-badge-error">${brokenFloors.length}待修</span>` : ""}</button><button data-wb="skills" class="${this.tab === "skills" ? "active" : ""}">技能 · ${this.skillOptions().length}</button><button data-wb="setup" class="${this.tab === "setup" ? "active" : ""}">测试设置</button><button data-wb="strategy" class="${this.tab === "strategy" ? "active" : ""}">战斗策略</button><button data-wb="analysis" class="${this.tab === "analysis" ? "active" : ""}">批量对比</button><button data-wb="overview" class="${this.tab === "overview" ? "active" : ""}">百层总览</button><button data-wb="audit" class="${this.tab === "audit" ? "active" : ""}">体检横评</button><button data-wb="diff" class="${this.tab === "diff" ? "active" : ""}${diffCount > 0 ? " wb-has-diff" : ""}">改动 · ${diffCount}</button><button data-wb="reset-all" class="wb-reset">恢复全部基线</button></div><div id="wb-validation" class="wb-validation" role="status"></div><div class="wb-body ${this.tab === "analysis" ? "wb-analysis-body" : this.tab === "strategy" ? "wb-strategy-body" : isBtTab ? "wb-tools-body" : ""}">${this.tab === "strategy" ? renderStrategy(this.project.setup,id=>this.name(id)) : this.tab === "analysis" ? `<div id="wb-comparison">${this.comparison.render(this.project.setup,this.project.source)}</div>` : isBtTab ? `<div id="wb-tools">${this.renderToolsHtml()}</div>` : `${this.tab === "setup" ? "" : `<aside class="wb-sidebar">${this.tab === "characters" ? `<div class="wb-sidebar-header"><label class="wb-search"><span>查找角色</span><input id="wb-search" placeholder="名称 / ID" value="${esc(this.query)}"></label><button data-wb="add-character" class="wb-add-character-btn" aria-label="＋ 新增怪兽">＋ 新增怪兽</button></div>` : `<p class="wb-help">${this.tab==="skills"?"选择技能，修改参数后 Play 测试。":"点击关卡即可选择测试目标；不需要先通关。"}</p>`}<div id="wb-list">${this.list()}</div></aside>`}<div class="wb-inspector">${this.tab === "characters" ? this.characters() : this.tab === "floors" ? this.floors() : this.tab === "skills" ? this.skills() : this.setup()}${(this.tab === "characters" || this.tab === "floors") ? `<button class="wb-compact-reset" data-wb="${this.tab === "characters" ? "reset-character" : "reset-floor"}">${this.tab === "characters" ? "恢复此角色基线" : "恢复本关基线"}</button>` : ""}<button class="wb-compact-reset" data-wb="reset-all">恢复全部基线</button></div><aside id="wb-preview" class="wb-preview"></aside>`}</div><div class="wb-footer"><span id="wb-save-status">${this.status}</span> · 草稿仅保存在此浏览器；支持导出全量ZIP（含配表、工程与贴图素材）或导入。测试与正式进度分开。</div></section>`;
     this.updateStatus();
   }
   private input(event: Event) {
@@ -700,6 +813,13 @@ export class Workbench {
     )
       return;
     if(el.dataset.sim){this.comparison.input(el as HTMLInputElement|HTMLSelectElement,this.project.setup);return;}
+    if (
+      (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) &&
+      (el.dataset.btInput || el.dataset.btArch || el.dataset.btEcon || el.dataset.btOffer)
+    ) {
+      this.balanceTools.handleInput(el);
+      return;
+    }
     if (el.id === "wb-search") {
       this.query = el.value;
       const list = this.root?.querySelector("#wb-list");
@@ -1064,6 +1184,9 @@ export class Workbench {
       case "setup":
       case "strategy":
       case "analysis":
+      case "overview":
+      case "audit":
+      case "diff":
         if (
           action === "floors" &&
           (!Number.isInteger(this.project.setup.floor) ||
@@ -1318,6 +1441,7 @@ export class Workbench {
         try {
           TowerEngine.createPlaytest(result.config, this.project.setup);
           this.comparison.cancel();
+          this.balanceTools.cancel();
           void this.save();
           this.onPlay(result.config, clone(this.project.setup), clone(this.project.sprites??{}));
         } catch (e) {
@@ -1329,6 +1453,7 @@ export class Workbench {
         if (
           window.confirm("恢复全部基线？只替换工作台草稿，正式试跑不受影响。")
         ) {
+          this.balanceTools.cancel();
           this.project = newProject(this.baseline);
           this.character = "hero";
           this.group = 0;

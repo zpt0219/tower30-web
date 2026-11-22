@@ -996,8 +996,32 @@ function main() {
     },
   };
 
-  fs.writeFileSync(DATA_PATH, JSON.stringify(nextConfig, null, 2) + "\n", "utf8");
-  console.log("Generated 100-floor config:", {
+  const cliArgs = process.argv.slice(2);
+  const outIdx = cliArgs.indexOf("--out");
+  const customOut =
+    outIdx >= 0 && cliArgs[outIdx + 1] && !cliArgs[outIdx + 1].startsWith("--")
+      ? path.resolve(cliArgs[outIdx + 1])
+      : null;
+  const forceOverwrite = cliArgs.includes("--force-overwrite");
+  const targetPath = customOut ?? DATA_PATH;
+
+  if (!customOut && !forceOverwrite) {
+    console.error(
+      [
+        "[保护拦截] data/tower/trial.json 是当前唯一权威数值源（可能包含工作台导出的手调数值）。",
+        "为防止静默覆盖手调配表，默认禁止直接覆写 data/tower/trial.json。",
+        "可选用法：",
+        "  1) 仅核对现有配表完整性：npm run verify:trial",
+        "  2) 将工作台导出的 ZIP/JSON 写回仓库基线：npm run apply:baseline -- <ZIP或JSON路径>",
+        "  3) 输出到其他路径对比：node scripts/build-tower100.mjs --out /tmp/trial-gen.json",
+        "  4) 确认要按生成器重建并覆盖基线：node scripts/build-tower100.mjs --force-overwrite",
+      ].join("\n"),
+    );
+    process.exit(1);
+  }
+
+  fs.writeFileSync(targetPath, JSON.stringify(nextConfig, null, 2) + "\n", "utf8");
+  console.log("Generated 100-floor config ->", targetPath, {
     floors: nextConfig.Floors.length,
     bosses: nextConfig.Encounters.filter((e) => e.Boss).map((e, i) => `F${(i + 1) * 5}:${e.Enemies[0].Species}`).join(", "),
     speciesWith25Souls: Object.keys(soulCounts).length,
