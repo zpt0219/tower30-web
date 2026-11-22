@@ -116,6 +116,7 @@ export function drawBattle(
   paused: boolean,
   names: (id: string) => string,
   visualSeconds=0,
+  skillNames?: (id: string) => string,
 ) {
   const rect = canvas.getBoundingClientRect(),
     dpr = Math.min(devicePixelRatio, 2),
@@ -261,12 +262,18 @@ export function drawBattle(
       c.fillStyle = "#1d2d24";
       c.fillRect(x - barW / 2, barY, barW, 7);
       c.fillStyle = u.enemy ? "#d68a70" : "#9dc795";
+      const hpW = Math.max(0, Math.min(barW - 2, ((barW - 2) * u.hp) / u.attributes.MaxHp));
       c.fillRect(
         x - barW / 2 + 1,
         barY + 1,
-        ((barW - 2) * u.hp) / u.attributes.MaxHp,
+        hpW,
         5,
       );
+      if (u.barrier > 0) {
+        const shieldW = Math.min(barW - 2, ((barW - 2) * u.barrier) / u.attributes.MaxHp);
+        c.fillStyle = "#8ceadf";
+        c.fillRect(x - barW / 2 + 1, barY + 1, shieldW, 2);
+      }
       c.fillStyle = "#1d2d24";
       c.fillRect(x - barW / 2, barY + 9, barW, 4);
       c.fillStyle = "#e6c174";
@@ -308,20 +315,22 @@ export function drawBattle(
         u.slow > 0 ? "减速" : "",
       ].filter(Boolean);
       if (statusTags.length) {
-        c.fillStyle = "#b4e7ed";
+        const hasHardCc = u.petrify > 0 || u.stun > 0 || u.silence > 0 || u.root > 0 || u.disarm > 0;
+        const hasDot = (u.stacks.poison?.count ?? 0) > 0 || (u.stacks.burn?.count ?? 0) > 0 || u.healBlock > 0;
+        c.fillStyle = hasHardCc ? "#ffb299" : hasDot ? "#e5b8ff" : "#b4e7ed";
         c.fillText(statusTags.slice(0, 2).join(" · "), x, y + size * 0.45 + 17);
       }
       if (u.action) {
-        c.fillStyle = "#f9de9c";
-        c.fillText(
+        const label =
           u.action.kind === "ultimate"
-            ? "大招吟唱"
+            ? `★ ${skillNames ? skillNames(u.action.skill) : "大招吟唱"}`
             : u.action.kind === "auto"
-              ? "自动技能"
-              : "普攻前摇",
-          x,
-          barY - 7,
-        );
+              ? skillNames
+                ? skillNames(u.action.skill)
+                : "自动技能"
+              : "普攻前摇";
+        c.fillStyle = u.action.kind === "ultimate" ? "#ffe38e" : u.action.kind === "auto" ? "#c8f2e4" : "#f9de9c";
+        c.fillText(label, x, barY - 7);
       }
     }
     c.restore();
@@ -337,7 +346,7 @@ export function drawBattle(
     c.shadowBlur = 0;
   }
   for (const e of s.events.filter(
-    (e) => ["hit", "heal", "dodge"].includes(e.kind) && visualSeconds-(e.seconds-(s.seconds-b.seconds)) < .8,
+    (e) => ["hit", "heal", "dodge", "control", "cancel", "ward"].includes(e.kind) && visualSeconds-(e.seconds-(s.seconds-b.seconds)) < .85,
   )) {
     const target = b.units.find((u) => u.id === e.target);
     if (!target) continue;
@@ -348,6 +357,60 @@ export function drawBattle(
       pz(target.z) - unitSize * 1.4 - Math.max(0,visualSeconds-(e.seconds-(s.seconds-b.seconds))) * 40,
       Math.max(0,visualSeconds-(e.seconds-(s.seconds-b.seconds))),
     );
+  }
+  if (b.started && !b.result && s.floor % 5 === 0) {
+    const enemyAlive = b.units.filter((u) => u.enemy && u.hp > 0);
+    const boss = enemyAlive.sort((a, bUnit) => bUnit.attributes.MaxHp - a.attributes.MaxHp)[0];
+    if (boss) {
+      const hudW = Math.min(430, w * 0.62);
+      const hudX = (w - hudW) / 2;
+      const hudY = 10;
+      c.save();
+      c.fillStyle = "#14261ed8";
+      c.strokeStyle = "#d9b978aa";
+      c.lineWidth = 1.5;
+      c.fillRect(hudX, hudY, hudW, 34);
+      c.strokeRect(hudX, hudY, hudW, 34);
+      c.font = "bold 12px sans-serif";
+      c.fillStyle = "#ffe5a8";
+      c.textAlign = "left";
+      const castSuffix =
+        boss.action && (boss.action.kind === "ultimate" || boss.action.kind === "auto")
+          ? ` · 施放【${skillNames ? skillNames(boss.action.skill) : boss.action.skill}】`
+          : "";
+      c.fillText(
+        `◆ BOSS · ${names(boss.kind)} · ${boss.rank}阶${castSuffix}`,
+        hudX + 10,
+        hudY + 15,
+      );
+      c.textAlign = "right";
+      c.fillStyle = "#f5ecd7";
+      c.fillText(
+        `${boss.hp} / ${boss.attributes.MaxHp}${boss.barrier > 0 ? ` (+${boss.barrier}盾)` : ""}`,
+        hudX + hudW - 10,
+        hudY + 15,
+      );
+      const innerW = hudW - 20;
+      c.fillStyle = "#0e1a14";
+      c.fillRect(hudX + 10, hudY + 21, innerW, 7);
+      c.fillStyle = "#d96b52";
+      c.fillRect(
+        hudX + 11,
+        hudY + 22,
+        Math.max(0, Math.min(innerW - 2, ((innerW - 2) * boss.hp) / boss.attributes.MaxHp)),
+        5,
+      );
+      if (boss.barrier > 0) {
+        c.fillStyle = "#8ceadf";
+        c.fillRect(
+          hudX + 11,
+          hudY + 22,
+          Math.min(innerW - 2, ((innerW - 2) * boss.barrier) / boss.attributes.MaxHp),
+          2,
+        );
+      }
+      c.restore();
+    }
   }
   c.font = "13px sans-serif";
   c.fillStyle = "#edf0c6b0";
@@ -390,9 +453,24 @@ function floating(
   const text =
     e.kind === "dodge"
       ? "闪避"
-      : `${e.amount > 0 ? "+" : ""}${e.amount}${e.critical ? "!" : ""}`;
+      : e.kind === "control"
+        ? "被控!"
+        : e.kind === "cancel"
+          ? "打断!"
+          : e.kind === "ward"
+            ? `护盾+${e.amount}`
+            : `${e.amount > 0 ? "+" : ""}${e.amount}${e.critical ? "!" : ""}`;
   c.strokeText(text, x, y);
-  c.fillStyle = e.amount > 0 ? "#c5eda2" : e.critical ? "#ffe3a0" : "#fff6e2";
+  c.fillStyle =
+    e.kind === "control" || e.kind === "cancel"
+      ? "#ff9f80"
+      : e.kind === "ward"
+        ? "#8ceadf"
+        : e.amount > 0
+          ? "#c5eda2"
+          : e.critical
+            ? "#ffe3a0"
+            : "#fff6e2";
   c.fillText(text, x, y);
   c.restore();
 }

@@ -122,7 +122,7 @@ public partial class Main : Control
         activeProject=null;var c=JsonNode.Parse(config.GetRawText())!;
         foreach(var entry in c["Rules"]!["Combatants"]!.AsObject()){entry.Value!["Base"]!["MaxHp"]=1000000;entry.Value["Growth"]!["MaxHp"]=0;}
         c["Encounters"]![0]!["Enemies"]![0]!["Count"]=12;
-        session.Invoke(new{op="create",config=c,setup=new{floor=1,seed=2463534242u,party=new[]{"hero","princess","slime_dusk","sproutling","reedwing","boar","skeleton_guard","crab","water_elemental","earth_elemental"},level=1,rank=1,hpPercent=100,energy=0,startingGear=true,skillPolicy="supported-only",autoPlay=true,strategy=new{ultimates=false,healing="threshold",healingHpPercent=65,interrupt="charging",ultimateOrder=Array.Empty<string>(),reinforce=true,reinforcementOrder=Array.Empty<string>()}}});
+        session.Invoke(new{op="create",config=c,setup=new{floor=1,seed=2463534242u,party=new[]{"hero","princess","slime","treant","wind_bug","mudguard","flame_skeleton","gray_wolf","ice_ghost","rock_beast"},level=1,rank=1,hpPercent=100,energy=0,startingGear=true,skillPolicy="supported-only",autoPlay=true,strategy=new{ultimates=false,healing="threshold",healingHpPercent=65,interrupt="charging",ultimateOrder=Array.Empty<string>(),reinforce=true,reinforcementOrder=Array.Empty<string>()}}});
         session.Invoke(new{op="command",command=new{type="begin"}});session.Invoke(new{op="command",command=new{type="start"}});session.Invoke(new{op="advance",ticks=2010});
         ReadView();DeriveStage();paused=false;costs.Clear();measuredTicks=0;speed=1;message="调试压力场景 · 百万生命 · 不计奖励，不写入正式进度。";
     }
@@ -143,7 +143,7 @@ public partial class Main : Control
     private void Render()
     {
         ReadView();Clear(toolbar);Clear(actions);Clear(content);buttons.Clear();battlefield=null;
-        heading.Text=debug?(activeProject!=null?$"项目试跑 · 第{snapshot.GetProperty("floor")}关 · 种子{snapshot.GetProperty("playtest").GetProperty("seed")}":"独立调试 · 10 vs 10 · 不计通关"):$"30层试炼   第{Math.Min(30,snapshot.GetProperty("floor").GetInt32())} / 30层   ◈ {snapshot.GetProperty("gold").GetInt32()}金币   {StageName()}";
+        heading.Text=debug?(activeProject!=null?$"项目试跑 · 第{snapshot.GetProperty("floor")}关 · 种子{snapshot.GetProperty("playtest").GetProperty("seed")}":"独立调试 · 10 vs 10 · 不计通关"):$"100层试炼   第{Math.Min(100,snapshot.GetProperty("floor").GetInt32())} / 100层   ◈ {snapshot.GetProperty("gold").GetInt32()}金币   {StageName()}";
         Button(toolbar,"新试跑",()=>Confirm("保存当前正式进度后，开始新的240金币试跑？",()=>{if(saveBlocked)store.PreserveRejected();else if(!debug)store.Write(Serialize(),true);CreateRun();AutoSave();Render();}));
         Button(toolbar,"保存进度",SaveManual);Button(toolbar,"载入进度",LoadManual);Button(toolbar,"工程 / Play",OpenProjectPage);
         if(debug)Button(toolbar,"返回正式进度",()=>{if(normalBeforeDebug!=null)Restore(normalBeforeDebug);else CreateRun();message="已返回正式进度。";Render();});
@@ -164,7 +164,7 @@ public partial class Main : Control
         }
         UpdateNotice();
     }
-    private string StageName()=>stage switch{"project"=>"网页工程", "camp"=>"战前整备","deployment"=>"首发布阵","battle"=>"战斗","report"=>"战报","shop"=>"商店与装备","completed"=>"已完成30层",_=>stage};
+    private string StageName()=>stage switch{"project"=>"网页工程", "camp"=>"战前整备","deployment"=>"首发布阵","battle"=>"战斗","report"=>"战报","shop"=>"商店与装备","completed"=>"已完成100层",_=>stage};
     private HBoxContainer Columns(){var row=new HBoxContainer();row.AddThemeConstantOverride("separation",12);content.AddChild(row);row.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);return row;}
     private void FloorCard(VBoxContainer column)
     {
@@ -267,7 +267,7 @@ public partial class Main : Control
         Button(actions,"返回战前整备",()=>{stage="camp";Render();});
     }
     private string Attributes(JsonElement a)=>$"生命 {a.GetProperty("MaxHp")}  攻击 {a.GetProperty("Attack")}  防御 {a.GetProperty("Defense")}  魔力 {a.GetProperty("Magic")}  抗性 {a.GetProperty("Resistance")}";
-    private void RenderCompleted(){var card=Card(Columns());Label(card,"30层试炼完成",32);Label(card,$"实际胜利记录 {snapshot.GetProperty("records").GetArrayLength()}层\n金币 {snapshot.GetProperty("gold")} · 累计 {snapshot.GetProperty("completion").GetProperty("seconds")}秒\n已保存独立试跑进度。",24);}
+    private void RenderCompleted(){var card=Card(Columns());Label(card,"100层试炼完成",32);Label(card,$"实际胜利记录 {snapshot.GetProperty("records").GetArrayLength()}层\n金币 {snapshot.GetProperty("gold")} · 累计 {snapshot.GetProperty("completion").GetProperty("seconds")}秒\n已保存独立试跑进度。",24);}
     private void SyncBattle()
     {
         frame=session.Invoke(new{op="frame"});if(battlefield!=null)battlefield.Current=frame.GetProperty("battle");

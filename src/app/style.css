@@ -2799,3 +2799,188 @@ dialog.record-detail-dialog { width: min(1100px, calc(100vw - 32px)); max-width:
 .debug[open] summary { min-height:48px; display:flex; align-items:center; font-size:14px; }
 .debug[open] .light { min-height:48px; }
 .portrait.portrait-single { background-size:contain; background-position:center; }
+
+/* Chapter quick-jumps in 100-floor tower sidebar */
+.chapter-jumps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 0 8px;
+}
+.chapter-pill {
+  min-height: 36px;
+  padding: 4px 2px;
+  font-size: 13px;
+  font-weight: 700;
+  border: 1px solid #bca476;
+  background: #efe1c0;
+  color: #3d3322;
+}
+.chapter-pill.active {
+  background: #35594b;
+  border-color: #264237;
+  color: #fff6df;
+}
+
+/* Party preview inside scrollable floor briefing */
+.floor-detail .floor-detail-scroll > .section-caption {
+  margin: 14px 0 6px;
+  min-height: 29px;
+  padding: 0 0 6px;
+  font-size: 15px;
+}
+.floor-detail .party-preview {
+  margin: 0 0 8px;
+  gap: 14px 18px;
+}
+.floor-detail .party-preview > div {
+  min-width: 135px;
+}
+.floor-detail .party-preview .portrait {
+  height: 48px;
+  width: 36px;
+  background-size: 108px 192px;
+}
+.floor-detail .party-preview .portrait.human {
+  width: 36px;
+  height: 36px;
+  background-size: 108px 288px;
+  background-position: 0 -36px;
+}
+@media (max-height: 650px) and (min-width: 650px) {
+  .floor-detail .floor-detail-scroll > .section-caption {
+    margin: 9px 0 4px;
+    min-height: 24px;
+    padding-bottom: 3px;
+    font-size: 14px;
+  }
+  .floor-detail .party-preview {
+    gap: 10px 14px;
+  }
+  .floor-detail .party-preview > div {
+    min-width: 120px;
+  }
+  .floor-detail .party-preview .portrait {
+    height: 36px;
+    width: 26px;
+    background-size: 78px 144px;
+  }
+  .floor-detail .party-preview .portrait.human {
+    width: 26px;
+    height: 30px;
+    background-size: 78px 208px;
+    background-position: 0 -26px;
+  }
+}
+
+/* 43-companion filter & sort toolbar on Party page */
+.party-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  background: #efe2c3;
+  border: 1px solid #c3ad7f;
+}
+.filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filter-pill {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  background: #f8edd4;
+  border: 1px solid #b9a172;
+  color: #3a3020;
+}
+.filter-pill.active {
+  background: #35594b;
+  border-color: #254035;
+  color: #fff5dc;
+}
+
+/* Scrollable opening-options so 42 companions never push Start button out of deployment-card */
+.opening-options {
+  max-height: min(172px, 28vh);
+  overflow-y: auto;
+  padding: 4px;
+  scrollbar-width: thin;
+}
+@media (max-height: 560px) {
+  .deployment-card {
+    padding: 10px 16px;
+  }
+  .deployment-card h2 {
+    font-size: 20px;
+    margin: 4px 0;
+  }
+  .deployment-card p {
+    font-size: 12px;
+    margin: 4px 0 8px;
+  }
+  .opening-options {
+    max-height: 88px;
+    margin-bottom: 8px;
+  }
+}
+
+/* Post-100 Pinnacle Pantheon challenge card on completion page */
+.pinnacle-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 18px;
+  background: linear-gradient(135deg, #2b2129 0%, #3d2c32 55%, #24382e 100%);
+  border: 1px solid #d4af6a;
+  color: #f9eed7;
+}
+.pinnacle-card .tag {
+  background: #d4af6a;
+  color: #23191c;
+}
+.pinnacle-card h3 {
+  font-size: 22px;
+  margin: 6px 0 4px;
+  color: #ffe4a8;
+}
+.pinnacle-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #efe2c8;
+}
+.pinnacle-card .button-row {
+  flex-shrink: 0;
+}
+@media (max-width: 820px) {
+  .pinnacle-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+@media (max-height: 560px) and (min-width: 700px) {
+  .completion-layout > .pinnacle-card {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    padding: 10px 14px;
+  }
+  .completion-layout > .pinnacle-card h3 {
+    font-size: 18px;
+    margin: 4px 0 2px;
+  }
+  .completion-layout > .pinnacle-card p {
+    font-size: 12px;
+    line-height: 1.3;
+  }
+  .completion-layout > .button-row {
+    grid-column: 1 / -1;
+    grid-row: 4;
+  }
+}

@@ -1175,4 +1175,109 @@ describe("百层试炼结构与资源校验", () => {
     expect(earlyPetsNoPrincess.completed).toBe(false);
     expect(earlyPetsNoPrincess.cleared).toBeLessThan(60);
   }, 60000);
+
+  it("100层后终焉殿堂：满5阶成型阵容可击败万魔深渊五传说同台，未成型阵容无法通过", () => {
+    const base = new TowerEngine(config, 2463534242);
+    const snap = base.getSnapshot();
+    const strongSnap = {
+      ...snap,
+      completed: true,
+      xp: 31702,
+      members: [
+        {
+          ...snap.members.find((m) => m.id === "hero")!,
+          level: 33,
+          equipment: {
+            weapon: "break_sword_3",
+            armor: "iron_armor_3",
+            accessory: "arrival_banner_3",
+          },
+        },
+        {
+          ...snap.members.find((m) => m.id === "princess")!,
+          level: 33,
+          equipment: {
+            weapon: "ward_staff_3",
+            armor: "linen_armor_3",
+            accessory: "pulse_charm_3",
+          },
+        },
+        ...[
+          ["minotaur", 30],
+          ["flame_warrior", 30],
+          ["shaman_orc", 29],
+          ["pharaoh_beast", 29],
+          ["nightmare_dragon", 29],
+          ["medusa", 28],
+          ["sword_shield_orc", 28],
+          ["skeleton_lich_king", 28],
+        ].map(([id, lv]) => ({
+          ...snap.members[0]!,
+          id: id as string,
+          level: lv as number,
+          rank: 5,
+          energy: 400,
+          equipment: {},
+        })),
+        ...config.Species.filter(
+          (s) =>
+            ![
+              "minotaur",
+              "flame_warrior",
+              "shaman_orc",
+              "pharaoh_beast",
+              "nightmare_dragon",
+              "medusa",
+              "sword_shield_orc",
+              "skeleton_lich_king",
+            ].includes(s.Id),
+        ).map((s) => ({
+          ...snap.members[0]!,
+          id: s.Id,
+          level: 1,
+          rank: 5,
+          energy: 0,
+          equipment: {},
+        })),
+      ],
+    };
+    expect(strongSnap.members.length).toBe(43);
+
+    const pinnacleWin = TowerEngine.createPinnacle(config, strongSnap, { autoPlay: true });
+    expect(pinnacleWin.getSnapshot().floor).toBe(100);
+    pinnacleWin.dispatch({ type: "begin" });
+    pinnacleWin.dispatch({ type: "start" });
+    const strat = pinnacleWin.getPlaytestSetup()!.strategy!;
+    for (let t = 0; t < 6000 && !pinnacleWin.getBattleSnapshot()!.result; t += 6) {
+      applyStrategy(pinnacleWin, strat);
+      pinnacleWin.advance(6);
+    }
+    expect(pinnacleWin.getBattleSnapshot()!.result).toBe("victory");
+
+    const weakSnap = {
+      ...snap,
+      completed: false,
+      xp: 3500,
+      members: [
+        { ...snap.members.find((m) => m.id === "hero")!, level: 16 },
+        { ...snap.members.find((m) => m.id === "princess")!, level: 16 },
+        ...["slime", "mushroom", "gray_wolf", "treant"].map((id) => ({
+          ...snap.members[0]!,
+          id,
+          level: 16,
+          rank: 2,
+          energy: 0,
+          equipment: {},
+        })),
+      ],
+    };
+    const pinnacleLoss = TowerEngine.createPinnacle(config, weakSnap, { autoPlay: true });
+    pinnacleLoss.dispatch({ type: "begin" });
+    pinnacleLoss.dispatch({ type: "start" });
+    for (let t = 0; t < 6000 && !pinnacleLoss.getBattleSnapshot()!.result; t += 6) {
+      applyStrategy(pinnacleLoss, pinnacleLoss.getPlaytestSetup()!.strategy!);
+      pinnacleLoss.advance(6);
+    }
+    expect(pinnacleLoss.getBattleSnapshot()!.result).toBe("loss");
+  });
 });

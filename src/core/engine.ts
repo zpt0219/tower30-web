@@ -2354,6 +2354,147 @@ export class TowerEngine {
       );
     return engine;
   }
+  static createPinnacle(
+    config: Config,
+    sourceSnapshot: ReturnType<TowerEngine["getSnapshot"]>,
+    options?: { seed?: number; autoPlay?: boolean },
+  ) {
+    const pinnacleConfig = clone( validateConfig(config, { allowUnknownEnemySpecies: true }) );
+    const f100EncId = pinnacleConfig.Floors[99]!.Encounter;
+    const f100Enc = pinnacleConfig.Encounters.find((e) => e.Id === f100EncId)!;
+    f100Enc.Title = "终焉殿堂 · 万魔深渊之主";
+    f100Enc.Background = "dragon";
+    f100Enc.Difficulty = "终焉殿堂";
+    f100Enc.Boss = true;
+    f100Enc.Hint =
+      "百层通关后的终极殿堂试炼：末日撒旦亲率骷髅巫妖王、噩梦魔龙、烈焰战将与美杜莎女皇五位 5 阶传说同台降临！善用全图鉴满 5 阶伙伴、手动大招打断与 10 人满编替补破阵。";
+    f100Enc.Enemies = [
+      {
+        Species: "doomsday_satan",
+        Count: 1,
+        Level: 32,
+        Rank: 5,
+        Health: 3.2,
+        AttackScale: 0.72,
+        DefenseScale: 1.12,
+        Experience: 0,
+        Souls: 1,
+        Potions: 0,
+        PotionsM: 0,
+        PotionsL: 0,
+      },
+      {
+        Species: "skeleton_lich_king",
+        Count: 1,
+        Level: 30,
+        Rank: 5,
+        Health: 1.45,
+        AttackScale: 0.64,
+        DefenseScale: 1.04,
+        Experience: 0,
+        Souls: 1,
+        Potions: 0,
+        PotionsM: 0,
+        PotionsL: 0,
+      },
+      {
+        Species: "nightmare_dragon",
+        Count: 1,
+        Level: 30,
+        Rank: 5,
+        Health: 1.45,
+        AttackScale: 0.64,
+        DefenseScale: 1.04,
+        Experience: 0,
+        Souls: 1,
+        Potions: 0,
+        PotionsM: 0,
+        PotionsL: 0,
+      },
+      {
+        Species: "flame_warrior",
+        Count: 1,
+        Level: 30,
+        Rank: 5,
+        Health: 1.4,
+        AttackScale: 0.64,
+        DefenseScale: 1.04,
+        Experience: 0,
+        Souls: 1,
+        Potions: 0,
+        PotionsM: 0,
+        PotionsL: 0,
+      },
+      {
+        Species: "medusa",
+        Count: 1,
+        Level: 30,
+        Rank: 5,
+        Health: 1.35,
+        AttackScale: 0.62,
+        DefenseScale: 1.04,
+        Experience: 0,
+        Souls: 1,
+        Potions: 0,
+        PotionsM: 0,
+        PotionsL: 0,
+      },
+    ];
+    const sortedMembers = [...sourceSnapshot.members].sort((a, b) => {
+      if (isHuman(a.id) !== isHuman(b.id)) return Number(isHuman(b.id)) - Number(isHuman(a.id));
+      if (a.id === "hero") return -1;
+      if (b.id === "hero") return 1;
+      return b.level - a.level || b.rank - a.rank || a.id.localeCompare(b.id);
+    });
+    const seed = options?.seed ?? sourceSnapshot.seed;
+    const heroLv = sourceSnapshot.members.find((m) => m.id === "hero")?.level ?? 32;
+    const topParty = sortedMembers.slice(0, 10).map((m) => m.id);
+    const engine = new TowerEngine(pinnacleConfig, seed);
+    engine.playtest = playtestSetupSchema.parse({
+      floor: 100,
+      seed,
+      party: topParty,
+      level: heroLv,
+      rank: 5,
+      hpPercent: 100,
+      energy: 0,
+      startingGear: true,
+      skillPolicy: "supported-only",
+      autoPlay: options?.autoPlay ?? false,
+      strategy: {
+        ultimates: true,
+        healing: "threshold",
+        healingHpPercent: 65,
+        interrupt: "charging",
+        ultimateOrder: topParty,
+        reinforce: true,
+        reinforcementOrder: topParty.filter((id) => !isHuman(id)),
+      },
+    });
+    const s = engine.state;
+    s.floor = 100;
+    s.gold = sourceSnapshot.gold;
+    s.items = clone(sourceSnapshot.items);
+    s.equipment = [...sourceSnapshot.equipment];
+    s.xp = sourceSnapshot.xp;
+    s.members = sortedMembers.map((m) => ({
+      id: m.id,
+      hp: 0,
+      energy: Math.max(0, m.energy),
+      rank: isHuman(m.id) ? 1 : sourceSnapshot.completed ? 5 : m.rank,
+      potionXp: isHuman(m.id)
+        ? 0
+        : monsterTotalXpForLevel(
+            pinnacleConfig.Rules.Species[m.id]!.LevelCosts,
+            m.level,
+          ),
+      equipment: clone(m.equipment),
+    }));
+    for (const m of s.members) {
+      m.hp = engine.attributes(m).MaxHp;
+    }
+    return engine;
+  }
   static restorePlaytest(json: string) {
     if (json.length > 2_000_000) throw new Error("测试存档过大");
     const schema = z

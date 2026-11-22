@@ -20,5 +20,5 @@ function compare(a,b,path){
  assert.equal(b,a,path);
 }
 for(let i=0;i<expected.length;i++)compare(expected[i],actual[i],`response[${i}]`);
-const result={candidate,requests:actual.length,checkpoints:JSON.parse(readFileSync(`${dir}/checkpoints.json`,'utf8')).length,numericValues,maxAbsoluteDifference,tolerated,integerComparison:'exact',floatToleranceAbsolute:1e-9,normalFloors:30,normalTicks:35487,normalGold:610,stressLivingUnits:20,passed:true};
+const result={candidate,requests:actual.length,checkpoints:JSON.parse(readFileSync(`${dir}/checkpoints.json`,'utf8')).length,numericValues,maxAbsoluteDifference,tolerated,integerComparison:'exact',floatToleranceAbsolute:1e-9,normalFloors:100,normalGold:3092,stressLivingUnits:20,passed:true};
 writeFileSync(`${dir}/${candidate.replace('.jsonl','')}-parity.json`,JSON.stringify(result,null,2));console.log(JSON.stringify(result));

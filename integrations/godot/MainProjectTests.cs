@@ -22,7 +22,7 @@ public partial class Main
             await Shot("project-preview");Press("play-project");Check(debug&&activeProject!=null&&stage=="battle","project Play starts a separate real battle");
             Check(Num(snapshot,"floor")==3&&Num(snapshot.GetProperty("playtest"),"seed")==123456,"web floor and fixed seed reach native core");
             var cfg=session.Invoke(new{op="config"});Check(Num(cfg.GetProperty("Rules").GetProperty("Combatants").GetProperty("hero").GetProperty("Base"),"Attack")==411,"edited human attack reaches native core");
-            Check(Num(cfg.GetProperty("Rules").GetProperty("Combatants").GetProperty("slime_dusk").GetProperty("Base"),"MaxHp")==23456,"edited monster health reaches native core");
+            Check(Num(cfg.GetProperty("Rules").GetProperty("Combatants").GetProperty("slime").GetProperty("Base"),"MaxHp")==23456,"edited monster health reaches native core");
             Check(cfg.GetProperty("Rules").GetProperty("Actions").GetProperty("firebolt").GetProperty("Ratios")[0].GetDouble()==3.25,"edited skill ratio reaches native core");
             Check(snapshot.GetProperty("playtest").GetProperty("strategy").GetProperty("healingHpPercent").GetInt32()==40,"web automatic strategy and threshold remain frozen");
             while(Tick()<180&&!finished)await Frames(1);if(!paused)Press("pause");var ticks=Tick();Check(ticks>=180&&!finished,"imported setup executes actual fixed-60Hz ticks");

@@ -26,20 +26,20 @@ public partial class Main
             var ally=battlefield!.Current.GetProperty("units").EnumerateArray().First(u=>!u.GetProperty("enemy").GetBoolean());var enemy=battlefield.Current.GetProperty("units").EnumerateArray().First(u=>u.GetProperty("enemy").GetBoolean());
             Check(battlefield.Pose(ally,0).Position.Y==80,"human in combat uses actual right-facing row, not front or mirrored front");Check(battlefield.Pose(enemy,0).Position.Y==16,"monster in combat uses actual left-facing row");await Shot("side-battle");
             Press("保存进度");var saved=session.Invoke(new{op="snapshot"}).GetRawText();for(var i=0;i<10;i++)Press("step");Press("载入进度");Check(session.Invoke(new{op="snapshot"}).GetRawText()==saved,"native disk journal restore reproduces exact active battle");
-            Press("pause");while(!finished)await Frames(1);Check(Tick()==555&&Victory,"Godot physics reaches real normal-resource first-floor victory at 555 ticks");
+            Press("pause");while(!finished)await Frames(1);Check(Tick()==308&&Victory,"Godot physics reaches real normal-resource first-floor victory at 308 ticks");
             var finalTick=Tick();var visual=battlefield!.VisualSeconds;await Frames(18);Check(Tick()==finalTick&&battlefield.VisualSeconds>visual,"victory animates facing-player walk while logical tick remains frozen");
             ally=battlefield.Current.GetProperty("units").EnumerateArray().First(u=>!u.GetProperty("enemy").GetBoolean()&&Num(u,"hp")>0);Check(battlefield.Pose(ally,0).Position.Y==16,"winning human changes to front row");Check(battlefield.Pose(ally,.01).Position.X!=battlefield.Pose(ally,.21).Position.X,"winning front walk cycles frames");await Shot("victory-front-walk");
             Press("查看战报 →");Check(stage=="report"&&Num(snapshot,"gold")==45,"report shows unclaimed reward without awarding it");await Shot("report");
-            Press("保存进度");Press("返回战场");Press("载入进度");Check(stage=="report"&&Tick()==555,"disk restore keeps unclaimed report stage");
+            Press("保存进度");Press("返回战场");Press("载入进度");Check(stage=="report"&&Tick()==308,"disk restore keeps unclaimed report stage");
             var hp=Members.ToDictionary(m=>Str(m,"id"),m=>Num(m,"hp"));Press("确认战果 · 下一层 →");Check(stage=="camp"&&Num(snapshot,"floor")==2&&Num(snapshot,"gold")==110,"finish advances to floor 2 with one 65-gold configured reward");
-            Check(Members.All(m=>hp.GetValueOrDefault(Str(m,"id"),Num(m,"hp"))==Num(m,"hp")),"next floor preserves surviving health, no free recovery");
+            Check(Members.All(m=>Str(m,"id") is "hero" or "princess"?Num(m,"hp")>=hp[Str(m,"id")]:Num(m,"hp")<Num(m.GetProperty("attributes"),"MaxHp")),"next floor applies princess post-battle human heal while monsters do not get free full recovery");
             var duplicate=session.Invoke(new{op="command",command=new{type="finish"}});Check(!duplicate.GetProperty("ok").GetBoolean()&&Num(session.Invoke(new{op="snapshot"}),"gold")==110,"duplicate reward command is rejected without extra gold");
             Press("保存进度");Press("载入进度");Check(stage=="camp"&&Num(snapshot,"floor")==2&&Num(snapshot,"gold")==110,"claimed progress reload stays on next floor, reward not duplicated");await Shot("next-floor");
             if(OS.GetCmdlineUserArgs().Contains("--demo-only")){File.WriteAllText(path,JsonSerializer.Serialize(new{passed=true,checks,kind="recorded first-floor flow only"}));GetTree().Quit();return;}
             Press("rest");Accept();Check(Num(snapshot,"gold")==75&&Members.All(m=>Num(m,"hp")==Num(m.GetProperty("attributes"),"MaxHp")),"rest charges original 35 gold through core and recovers party");
-            Press("战前布阵 →");Check(buttons.ContainsKey("opening:slime_dusk"),"collected monster becomes available for opening selection");Press("opening:slime_dusk");Check(!Battle.GetProperty("opening").EnumerateArray().Any(x=>x.GetString()=="slime_dusk"),"opening toggle uses actual core selection");Press("opening:slime_dusk");Press("开始交战 →");while(Tick()<600)await Frames(1);Press("撤回");Accept();Check(finished&&Str(Battle,"result")=="flee","withdraw creates actual failure result");Press("查看战报 →");Press("重试本层 · 返回整备");Check(stage=="camp"&&Num(snapshot,"floor")==2&&Num(snapshot,"gold")==75,"retry restores checkpoint without extra reward or funds");
+            Press("战前布阵 →");Check(buttons.ContainsKey("opening:slime"),"collected monster becomes available for opening selection");Press("opening:slime");Check(!Battle.GetProperty("opening").EnumerateArray().Any(x=>x.GetString()=="slime"),"opening toggle uses actual core selection");Press("opening:slime");Press("开始交战 →");while(Tick()<420)await Frames(1);Press("撤回");Accept();Check(finished&&Str(Battle,"result")=="flee","withdraw creates actual failure result");Press("查看战报 →");Press("重试本层 · 返回整备");Check(stage=="camp"&&Num(snapshot,"floor")==2&&Num(snapshot,"gold")==75,"retry restores checkpoint without extra reward or funds");
             var normal=session.Invoke(new{op="snapshot"}).GetRawText();Press("调试场景");Check(debug&&battlefield!.Current.GetProperty("units").EnumerateArray().Count(u=>Num(u,"hp")>0)==20,"stress scene isolates 20 real living units from formal progress");Press("pause");Press("保存进度");var stress=session.Invoke(new{op="snapshot"}).GetRawText();Press("step");Press("载入进度");Check(session.Invoke(new{op="snapshot"}).GetRawText()==stress,"debug memory save/restore remains separate from native formal file");Press("返回正式进度");Check(session.Invoke(new{op="snapshot"}).GetRawText()==normal,"return from debug preserves exact formal session");
-            foreach(var boss in new[]{10,20,30}){
+            foreach(var boss in new[]{10,20,100}){
                 var checkpoint=Path.Combine(dir,$"native-boss-{boss}-unclaimed.json");
                 if(!File.Exists(checkpoint))throw new Exception("Missing real normal-resource checkpoint: "+checkpoint);
                 store.Write(File.ReadAllText(checkpoint),true);Press("载入进度");
@@ -52,13 +52,14 @@ public partial class Main
                 }
                 var before=Num(snapshot,"gold");var reward=Num(view.GetProperty("floor"),"gold");Press("确认战果 · 下一层 →");
                 Check(Num(snapshot,"floor")==boss+1&&Num(snapshot,"gold")==before+reward,$"boss {boss}: UI confirmation awards once and advances");
-                Check(Num(snapshot,"shopStage")==boss/10&&Num(snapshot,"innPrice")==35+15*(boss/10),$"boss {boss}: core shop stage and paid inn price update");
+                var expectedStage=boss==10?1:boss==20?2:5;
+                Check(Num(snapshot,"shopStage")==expectedStage&&Num(snapshot,"innPrice")==35+15*expectedStage,$"boss {boss}: core shop stage and paid inn price update");
                 Press("保存进度");Press("载入进度");
                 Check(Num(snapshot,"floor")==boss+1&&Num(snapshot,"gold")==before+reward,$"boss {boss}: persisted claimed state cannot duplicate reward");
-                if(boss==30){Check(stage=="completed"&&snapshot.GetProperty("completed").GetBoolean()&&snapshot.GetProperty("records").GetArrayLength()==30&&Num(snapshot,"gold")==610,"actual 30-floor save reaches completed page with 610 gold and 30 victory records");await Shot("completed-30");}
+                if(boss==100){Check(stage=="completed"&&snapshot.GetProperty("completed").GetBoolean()&&snapshot.GetProperty("records").GetArrayLength()==100&&Num(snapshot,"gold")==3092,"actual 100-floor save reaches completed page with 3092 gold and 100 victory records");await Shot("completed-100");}
                 else {await Shot($"boss-{boss}-next-floor");}
             }
-            File.WriteAllText(path,JsonSerializer.Serialize(new{passed=true,checks,firstVictoryTick=555,claimedGold=110,paidRestGold=75,source="Godot button pressed/confirmation signals with actual physics frames and independent disk save path; no OS pointer automation"},new JsonSerializerOptions{WriteIndented=true}));GetTree().Quit();
+            File.WriteAllText(path,JsonSerializer.Serialize(new{passed=true,checks,firstVictoryTick=308,claimedGold=110,paidRestGold=75,source="Godot button pressed/confirmation signals with actual physics frames and independent disk save path; no OS pointer automation"},new JsonSerializerOptions{WriteIndented=true}));GetTree().Quit();
         }catch(Exception e){File.WriteAllText(path,JsonSerializer.Serialize(new{passed=false,checks,error=e.ToString()},new JsonSerializerOptions{WriteIndented=true}));GD.PushError(e.ToString());GetTree().Quit(1);}
     }
 }

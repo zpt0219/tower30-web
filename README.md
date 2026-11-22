@@ -10,7 +10,7 @@
 - **队伍**：主角 + 公主 + 3只宠物，或主角 + 4只宠物（公主可离队）；宠物可替换。实时战斗为5首发、每方最多10名存活在场，余者按补人票入场。
 - **平衡目标**（由 `tests/core/tower100.test.ts` 的真实60Hz流程验证）：合理培养与配装可无作弊打通100层；乱配资源会在中后段卡关；不带公主仅极限配置可通关；公主1v1强于任意单只宠物。
 - **工作台**：编辑角色、关卡、技能、效果、策略，点击Play独立测试；批量A/B配对模拟；新怪兽制作（PNG上传）；导出工程ZIP或Godot试跑。见 [工作台说明](docs/WORKBENCH.md)。
-- **Godot样机**：同一份JS核心通过QuickJS嵌入独立Godot 4.6.2 .NET工程，见 [工程运行说明](integrations/godot/README.md)。100层版尚未重新建立Godot端完整对照。
+- **Godot样机**：同一份JS核心通过QuickJS嵌入独立Godot 4.6.2 .NET工程，见 [工程运行说明](integrations/godot/README.md)。100层版已完成V8/QuickJS桥接、原生UI流程与工程联调对照（`test:godot` / `test:godot:ui` / `test:godot:project`）。
 - 设计文档：[100层设计](docs/TOWER100-DESIGN.md)、[怪兽设计V2](docs/MONSTER-DESIGN-V2.md)、[新怪兽制作](docs/MONSTER-CREATION.md)。早期30层/20Hz阶段记录已移至 [docs/history](docs/history/README.md)，不代表当前行为。
 
 尚未完成：原Godot角色场景、完整动画特效、Android导出与真机验证；手机真机上的F40—F100完整实玩手感尚无人工验收。

@@ -16,6 +16,8 @@ trap 'chmod -R 777 "$TOWER_ARTIFACT_DIR"' EXIT
 npm run build:godot
 bash scripts/godot/engine.sh --headless --editor --path integrations/godot --import
 node scripts/godot/fixtures.mjs
+./node_modules/.bin/esbuild scripts/balance-audit.ts --bundle --platform=node --format=esm --outfile=.tools/balance-audit.mjs
+node .tools/balance-audit.mjs --export-godot-bosses "$TOWER_ARTIFACT_DIR"
 bash scripts/godot/engine.sh --headless --path integrations/godot -- \
   --verify="$TOWER_ARTIFACT_DIR/requests.jsonl" --responses="$TOWER_ARTIFACT_DIR/godot-responses.jsonl"
 node scripts/godot/compare.mjs

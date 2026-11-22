@@ -57,7 +57,7 @@ npm run godot
 
 ## 当前限制
 
-旧版曾在Godot进程内重算30层正常资源记录；该30层轨迹已随旧配表删除，100层版尚未重新建立Godot端对照。原生界面已覆盖最小资源闭环；当前未接原Godot角色场景、动画树、音效、完整技能表现、完整卖出/卸装管理和自动经济策略。
+100层配表与V2技能已与Godot端完成桥接对照（`test:godot`、`test:godot:ui`、`test:godot:project`）。原生界面已覆盖最小资源闭环；当前未接原Godot角色场景、动画树、音效、完整技能表现、完整卖出/卸装管理和自动经济策略。
 
 当前仅构建Linux x86_64 `.so`；Android/Windows/macOS的本地库、Godot导出打包、真机性能与触控体验尚未验证。横屏检查为1000×450本机窗口，不能称为手机实测。
 
@@ -65,4 +65,4 @@ npm run godot
 
 `npm run test:godot:project`独立构建网页/共享包并启动临时预览，执行真实网页编辑导出、两种窗口的原生工程导入/重开/冻结/隔离测试、V8与QuickJS快照对照，再将Godot记录导回网页；结束自动关闭该脚本启动的预览。默认使用NAS目录，测试文件槽与用户进度分开。
 
-`npm run test:godot`重建并执行V8/Godot对照：创建正式试跑、20存活单位压力存档的保存/恢复继续，以及非法请求不改变会话。`npm run test:godot:ui` 依赖的Boss检查点（`native-boss-*-unclaimed.json`）原由30层轨迹生成，目前不再产生，需为100层重新生成后才能运行。
+`npm run test:godot`重建并执行V8/Godot对照：创建正式试跑、生成100层Boss未领奖检查点（`native-boss-10/20/100-unclaimed.json`）、20存活单位压力存档的保存/恢复继续，以及非法请求不改变会话。随后可运行 `npm run test:godot:ui` 验证桌面与横屏Godot原生界面闭环。

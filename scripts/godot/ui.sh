@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 # Run npm run test:godot first: it builds resources and creates genuine Boss report checkpoints.
 artifacts="${TOWER_ARTIFACT_DIR:-$(cat .artifact-dir)}"
-for floor in 10 20 30; do
+for floor in 10 20 100; do
   [[ -f "$artifacts/native-boss-$floor-unclaimed.json" ]] || { printf '%s\n' 'Run npm run test:godot first to generate verified normal-resource checkpoints.' >&2; exit 1; }
 done
 trap 'chmod -R 777 "$artifacts"' EXIT

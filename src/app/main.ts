@@ -46,6 +46,11 @@ const clock=new FixedClock();
 let visualSeconds=0;
 let frameFps=0,logicMs=0;
 let showClearedFloor=false;
+let showAllTowerParty=false;
+let preserveFloorScroll:number|null=null;
+let partyFilter:"all"|"trained"|"rankable"|"high"|"tank"|"dps"|"healer"="all";
+let partySort:"default"|"level"|"rank"="default";
+let pinnacleActive=false;
 let eventKindFilter="all", eventActorFilter="";
 let page = "tower",
   selectedFloor = 1,
@@ -298,6 +303,7 @@ function saveTest(active: boolean) {
 }
 function openEditor() {
   paused = true;
+  pinnacleActive = false;
   clock.reset();
   lastTime = 0;
   if (snap.mode === "playtest") {
@@ -313,8 +319,54 @@ function openEditor() {
   page = "editor";
   render();
 }
+function startPinnacleTrial() {
+  try {
+    if (snap.mode === "run") normalEngine = engine;
+    for (const m of normalEngine.getSnapshot().members) {
+      if (!isHuman(m.id)) {
+        while (normalEngine.dispatch({ type: "rank", id: m.id }).ok) {}
+      }
+    }
+    const next = TowerEngine.createPinnacle(
+      baselineConfig,
+      normalEngine.getSnapshot(),
+      { autoPlay: false },
+    );
+    const res = next.dispatch({ type: "begin" });
+    if (!res.ok) throw new Error(res.message);
+    pinnacleActive = true;
+    engine = next;
+    visualSeconds = 0;
+    testSprites = {};
+    config = next.getConfigSnapshot();
+    refresh();
+    page = "battle";
+    paused = false;
+    clock.reset();
+    lastTime = 0;
+    lastSaveTick = 0;
+    render();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : "终焉殿堂启动失败");
+  }
+}
+function exitPinnacleTrial() {
+  paused = true;
+  pinnacleActive = false;
+  clock.reset();
+  lastTime = 0;
+  saveTest(false);
+  engine = normalEngine;
+  config = baselineConfig;
+  refresh();
+  page = "tower";
+  showClearedFloor = false;
+  render();
+  queueSave();
+}
 function startPlaytest(nextConfig: Config, setup: PlaytestSetup, assets?: Record<string,string>) {
   try {
+    pinnacleActive = false;
     const next = TowerEngine.createPlaytest(nextConfig, setup);
     for (const type of ["begin", "start"] as const) {
       const result = next.dispatch({ type });
@@ -338,6 +390,7 @@ function startPlaytest(nextConfig: Config, setup: PlaytestSetup, assets?: Record
 }
 function reviewPlaytest(serialized:string) {
   try {
+    pinnacleActive=false;
     const restored=TowerEngine.restorePlaytest(serialized);
     if(snap.mode==="run")normalEngine=engine;
     engine=restored;visualSeconds=restored.getBattleSnapshot()?.seconds??0;config=restored.getConfigSnapshot();refresh();page="battle";paused=true;clock.reset();lastTime=0;lastSaveTick=snap.tick;render();queueSave();
@@ -469,7 +522,7 @@ function render() {
     )
     .join(
       "",
-    )}<div class="nav-spacer"></div>${button("<span>⚙</span>存档", () => navigate("settings"), `nav-item ${page === "settings" ? "active" : ""}`, inBattle)}</nav><main class="${inBattle ? "battle-page" : "paper"} ${page === "editor" ? "editor-page" : ""}"><div class="page-heading"><div class="heading-left">${!["tower", "battle"].includes(page) ? button(page === "editor" ? "‹ 返回正式试跑" : "‹ 返回", back, "back") : ""}<div><p class="eyebrow">${inBattle ? "FOREST ARENA" : "THE EMERALD TRIAL"}</p><h1>${snap.mode === "playtest" && inBattle ? `独立 Play · 第${snap.floor}关` : labels[page]}</h1></div></div><div class="heading-note">${snap.mode === "playtest" ? "测试配置 " + snap.configHash : inBattle ? "自动交战 · 手动释放大招" : page === "tower" ? button("编辑属性与关卡 ▶ Play", () => openEditor(), "subtle") : page === "editor" ? "草稿 → 校验 → 独立测试" : "整备之后，再启程。"}</div></div>${inBattle ? battlePage() : `<div class="page-scroll">${content()}</div>`}</main></div><footer class="bottom-line"><span>${config.Floors.length}层编排 · ${config.Species.length}物种已载入</span><span>${snap.mode === "playtest" ? "独立配置快照 · 测试不领取奖励" : page === "editor" ? `${Object.keys(config.Rules.Combatants).length}角色 / ${config.Floors.length}关可编辑 · Play不改变正式存档` : inBattle ? "切换后台会自动暂停" : `全${totalFloors}层已开放 · 无免费恢复 · 本机独立存档`}</span></footer>`;
+    )}<div class="nav-spacer"></div>${button("<span>⚙</span>存档", () => navigate("settings"), `nav-item ${page === "settings" ? "active" : ""}`, inBattle)}</nav><main class="${inBattle ? "battle-page" : "paper"} ${page === "editor" ? "editor-page" : ""}"><div class="page-heading"><div class="heading-left">${!["tower", "battle"].includes(page) ? button(page === "editor" ? "‹ 返回正式试跑" : "‹ 返回", back, "back") : ""}<div><p class="eyebrow">${inBattle ? "FOREST ARENA" : "THE EMERALD TRIAL"}</p><h1>${pinnacleActive && inBattle ? "终焉殿堂 · 万魔深渊之主" : snap.mode === "playtest" && inBattle ? `独立 Play · 第${snap.floor}关` : labels[page]}</h1></div></div><div class="heading-note">${pinnacleActive ? "百层终极试炼 · 五传说同台" : snap.mode === "playtest" ? "测试配置 " + snap.configHash : inBattle ? "自动交战 · 手动释放大招" : page === "tower" ? button("编辑属性与关卡 ▶ Play", () => openEditor(), "subtle") : page === "editor" ? "草稿 → 校验 → 独立测试" : "整备之后，再启程。"}</div></div>${inBattle ? battlePage() : `<div class="page-scroll">${content()}</div>`}</main></div><footer class="bottom-line"><span>${config.Floors.length}层编排 · ${config.Species.length}物种已载入</span><span>${snap.mode === "playtest" ? "独立配置快照 · 测试不领取奖励" : page === "editor" ? `${Object.keys(config.Rules.Combatants).length}角色 / ${config.Floors.length}关可编辑 · Play不改变正式存档` : inBattle ? "切换后台会自动暂停" : `全${totalFloors}层已开放 · 无免费恢复 · 本机独立存档`}</span></footer>`;
   app.querySelector(".brand")!.addEventListener("click", (e) => {
     e.preventDefault();
     navigate("tower");
@@ -482,6 +535,21 @@ function render() {
     .forEach((el) =>
       el.addEventListener("click", () => actions.get(el.dataset.action!)?.()),
     );
+  const floorList = app.querySelector<HTMLElement>(".floor-list");
+  if (floorList) {
+    if (preserveFloorScroll !== null) {
+      floorList.scrollTop = preserveFloorScroll;
+      preserveFloorScroll = null;
+    } else {
+      const sel = floorList.querySelector<HTMLElement>(".floor-row.selected");
+      if (sel) {
+        floorList.scrollTop = Math.max(
+          0,
+          sel.offsetTop - floorList.clientHeight / 2 + sel.clientHeight / 2,
+        );
+      }
+    }
+  }
   const scroller = app.querySelector<HTMLElement>(".page-scroll");
   if (scroller) scroller.scrollTop = scrollPositions.get(routeKey()) ?? 0;
   const focus = focusPositions.get(routeKey());
@@ -547,8 +615,12 @@ function completionPage() {
   const c = snap.completion!,
     totalFloors = config.Floors.length,
     bossCount = config.Encounters.filter((e) => e.Boss).length,
-    finalTitle = config.Encounters.find((e) => e.Id === config.Floors[totalFloors - 1]?.Encounter)?.Title ?? "最终守关首领";
-  return `<section class="completion-layout"><div class="completion-banner"><p class="eyebrow">${totalFloors === 100 ? "HUNDRED FLOORS CLEARED" : `${totalFloors} FLOORS CLEARED`}</p><h2>${totalFloors}层试炼已完成</h2><p>已击败「${esc(finalTitle)}」。每一层胜利、消耗与掉落，都保存在这次试跑中。</p><span class="tag">正式通关 · ${bossCount}位守关首领 · 全物种满魂就绪</span></div><div class="completion-metrics"><article><span>已通过</span><strong>${c.floors} / ${totalFloors} 层</strong><p>完整战报可逐层回看</p></article><article><span>累计战斗</span><strong>${(c.seconds / 60).toFixed(1)} 分钟</strong><p>固定步长下的实际胜利用时</p></article><article><span>当前金币</span><strong>◈ ${c.gold}</strong><p>已击败 ${c.bosses} 位首领（商店阶段 ${snap.shopStage}）</p></article><article><span>收集伙伴</span><strong>${c.members} 位</strong><p>${c.alive} 位存活，生命与能量按战后状态保留</p></article></div><div class="hint"><span>✧</span><p>通关不提供免费恢复。可以继续升阶/培养伙伴、付费住宿，或进入工作台独立测试任意关卡。</p></div><div class="button-row">${nav("records", `查看${totalFloors}层战报`, "primary")}${button("进入配置工作台", openEditor)}${button("回顾关卡", () => { showClearedFloor = true; selectedFloor = totalFloors; render(); })}${nav("settings", "存档与新试跑")}</div></section>`;
+    finalTitle = config.Encounters.find((e) => e.Id === config.Floors[totalFloors - 1]?.Encounter)?.Title ?? "最终守关首领",
+    canRankAny = snap.members.some(
+      (m) => !isHuman(m.id) && m.training.rankCost > 0 && (snap.souls[m.id] ?? 0) >= m.training.rankCost,
+    ),
+    rank5Count = snap.members.filter((m) => !isHuman(m.id) && m.rank === 5).length;
+  return `<section class="completion-layout"><div class="completion-banner"><p class="eyebrow">${totalFloors === 100 ? "HUNDRED FLOORS CLEARED" : `${totalFloors} FLOORS CLEARED`}</p><h2>${totalFloors}层试炼已完成</h2><p>已击败「${esc(finalTitle)}」。每一层胜利、消耗与掉落，都保存在这次试跑中。</p><span class="tag">正式通关 · ${bossCount}位守关首领 · 全物种满魂就绪 (${rank5Count}/41 已升5阶)</span></div><div class="completion-metrics"><article><span>已通过</span><strong>${c.floors} / ${totalFloors} 层</strong><p>完整战报可逐层回看</p></article><article><span>累计战斗</span><strong>${(c.seconds / 60).toFixed(1)} 分钟</strong><p>固定步长下的实际胜利用时</p></article><article><span>当前金币</span><strong>◈ ${c.gold}</strong><p>已击败 ${c.bosses} 位首领（商店阶段 ${snap.shopStage}）</p></article><article><span>收集伙伴</span><strong>${c.members} 位</strong><p>${c.alive} 位存活，生命与能量按战后状态保留</p></article></div><div class="pinnacle-card"><div><span class="tag">第100层后终极试炼 · 全5阶检验</span><h3>终焉殿堂 · 万魔深渊之主</h3><p>末日撒旦亲率骷髅巫妖王、噩梦魔龙、烈焰战将与美杜莎女皇五位 5 阶传说同台降临！使用你当前正式存档的伙伴等级与全套装备（自动补满全员 5 阶与生命）迎战终焉神殿，不影响正式存档金币。</p></div><div class="button-row">${canRankAny ? button("一键全员升满 5 阶", () => { for (const m of engine.getSnapshot().members) { if (!isHuman(m.id)) while (engine.dispatch({ type: "rank", id: m.id }).ok) {} } refresh(); render(); queueSave(); toast("全部收集伙伴已升至满阶！"); }) : ""}${button("迎战终焉殿堂 · 万魔深渊 →", startPinnacleTrial, "primary")}</div></div><div class="hint"><span>✧</span><p>通关不提供免费恢复。可以继续升阶/培养伙伴、付费住宿，或进入工作台独立测试任意关卡。</p></div><div class="button-row">${nav("records", `查看${totalFloors}层战报`, "primary")}${button("进入配置工作台", openEditor)}${button("回顾关卡", () => { showClearedFloor = true; selectedFloor = totalFloors; render(); })}${nav("settings", "存档与新试跑")}</div></section>`;
 }
 function towerPage() {
   if(snap.completed&&!showClearedFloor)return completionPage();
@@ -561,8 +633,37 @@ function towerPage() {
       (g) =>
         !config.Rules.Combatants[g.Species] ||
         !config.Rules.Profiles[g.Species],
-    );
-  return `<div class="tower-layout"><aside class="floor-list"><div class="section-caption">攀登记录 <span>${snap.records.length} 层已通过</span></div>${config.Floors.map(
+    ),
+    currentChapter = Math.min(5, Math.floor((selectedFloor - 1) / 20) + 1),
+    sortedParty = [...snap.members].sort((a, b) => {
+      if (isHuman(a.id) !== isHuman(b.id)) return Number(isHuman(b.id)) - Number(isHuman(a.id));
+      if (a.id === "hero") return -1;
+      if (b.id === "hero") return 1;
+      return b.level - a.level || b.rank - a.rank;
+    }),
+    visibleParty =
+      sortedParty.length > 8 && !showAllTowerParty
+        ? sortedParty.slice(0, 8)
+        : sortedParty;
+  return `<div class="tower-layout"><aside class="floor-list"><div class="section-caption">攀登记录 <span>${snap.records.length} 层已通过</span></div><div class="chapter-jumps" role="group" aria-label="章节快捷定位">${[1, 2, 3, 4, 5]
+    .map((ch) => {
+      const start = (ch - 1) * 20 + 1;
+      const end = ch * 20;
+      const target =
+        snap.floor >= start && snap.floor <= end ? snap.floor : start;
+      return button(
+        `${ch}章`,
+        () => {
+          selectedFloor = Math.min(target, config.Floors.length);
+          preserveFloorScroll = null;
+          render();
+        },
+        `chapter-pill ${currentChapter === ch ? "active" : ""}`,
+        false,
+        `title="跳转至第${ch}章 (F${start}-F${end})"`,
+      );
+    })
+    .join("")}</div>${config.Floors.map(
     (f) => {
       const done = f.Number < snap.floor,
         fEnc = config.Encounters.find((e) => e.Id === f.Encounter)!,
@@ -577,10 +678,8 @@ function towerPage() {
         () => {
           selectedFloor = f.Number;
           const sc = document.querySelector<HTMLElement>(".floor-list");
-          const y = sc?.scrollTop ?? 0;
+          preserveFloorScroll = sc?.scrollTop ?? 0;
           render();
-          const next = document.querySelector(".floor-list");
-          if (next) next.scrollTop = y;
         },
         `floor-row ${selectedFloor === f.Number ? "selected" : ""} ${boss ? "boss" : ""}`,
       );
@@ -593,10 +692,68 @@ function towerPage() {
     return spProfile
       ? `<div class="enemy-entry">${portrait(g.Species)}<div><h3>${name(g.Species)} <small>×${g.Count}</small></h3><p>${spRule?.Tier ? `[${spRule.Tier}] · ` : ""}Lv.${g.Level} · ${g.Rank}阶 · ${roleNames[spProfile.Role] ?? spProfile.Role}</p><p class="small">${esc(spProfile.AutoDescription || skill(spProfile.Auto))}</p></div></div>`
       : `<div class="enemy-entry">${portrait(g.Species)}<div><h3>${name(g.Species)} <small>×${g.Count}</small></h3><p>Lv.${g.Level} · ${g.Rank}阶 · 已删除怪兽</p><p class="small">该怪兽已从物种库移除，请在工作台关卡页替换或删除此敌组。</p></div></div>`;
-  }).join("")}</div></section><section class="rewards"><div class="section-caption">首次胜利奖励</div><strong class="reward-gold">◈ ${e.Gold} <small>金币</small></strong><p>击败敌人后获得魂魄、经验药水与战利品</p><p class="small">首次收集消耗1魂魄 · 新伙伴半血加入</p></section></div><div class="hint"><span>✧</span><p>${esc(e.Hint)}</p></div></div><div class="section-caption">我的队伍 <span>${snap.members.length} 位伙伴 · 最多5首发</span></div><div class="party-preview">${snap.members.map((m) => `<div>${portrait(m.id)}<div><b>${name(m.id)} <small>Lv.${m.level}</small></b><p>${m.hp} / ${m.attributes.MaxHp}</p>${bar(m.hp, m.attributes.MaxHp)}</div></div>`).join("")}</div><div class="page-actions">${snap.completed?button("返回通关页",()=>{showClearedFloor=false;render();}):""}<div class="small">${selectedFloor > snap.playableFloors ? "当前楼层尚未开放。" : cleared ? "已通关楼层不能重复领取奖励。" : brokenFloor ? "该关卡包含已删除怪兽，请在工作台关卡页修复后再挑战。" : "进入后先选首发，再开始交战。生命与能量跨战保留。"}</div>${button(cleared ? "已通过本层" : brokenFloor ? "需在工作台修复" : !supported ? "后续版本开放" : !current ? "请先通过前层" : "准备挑战 →", () => send({ type: "begin" }), "primary large", !current || !supported || cleared || brokenFloor)}</div></section></div>`;
+  }).join("")}</div></section><section class="rewards"><div class="section-caption">首次胜利奖励</div><strong class="reward-gold">◈ ${e.Gold} <small>金币</small></strong><p>击败敌人后获得魂魄、经验药水与战利品</p><p class="small">首次收集消耗1魂魄 · 新伙伴半血加入</p></section></div><div class="hint"><span>✧</span><p>${esc(e.Hint)}</p></div><div class="section-caption">我的队伍 <span>${snap.members.length} 位伙伴 · 最多5首发 ${sortedParty.length > 8 ? button(showAllTowerParty ? "仅看主力 (8)" : `展开全部 (${sortedParty.length})`, () => { showAllTowerParty = !showAllTowerParty; render(); }, "text-button") : ""}</span></div><div class="party-preview">${visibleParty.map((m) => `<div>${portrait(m.id)}<div><b>${name(m.id)} <small>Lv.${m.level}${!isHuman(m.id) ? `·${m.rank}阶` : ""}</small></b><p>${m.hp} / ${m.attributes.MaxHp}</p>${bar(m.hp, m.attributes.MaxHp)}</div></div>`).join("")}</div></div><div class="page-actions">${snap.completed?button("返回通关页",()=>{showClearedFloor=false;render();})+button("终焉殿堂 →",startPinnacleTrial,"subtle"):""}<div class="small">${selectedFloor > snap.playableFloors ? "当前楼层尚未开放。" : cleared ? "已通关楼层不能重复领取奖励。" : brokenFloor ? "该关卡包含已删除怪兽，请在工作台关卡页修复后再挑战。" : "进入后先选首发，再开始交战。生命与能量跨战保留。"}</div>${button(cleared ? "已通过本层" : brokenFloor ? "需在工作台修复" : !supported ? "后续版本开放" : !current ? "请先通过前层" : "准备挑战 →", () => send({ type: "begin" }), "primary large", !current || !supported || cleared || brokenFloor)}</div></section></div>`;
 }
 function partyPage() {
-  return `<div class="section-intro"><div><h2>一路同行的伙伴</h2><p>人类通过战斗经验成长；怪兽使用经验药水。满能量时，点击战场卡片释放大招。</p></div><span class="tag">${snap.members.length} 位已收集</span></div><div class="cards-grid">${snap.members.map((m) => memberCard(m)).join("")}</div>`;
+  const canRank = (m: Snapshot["members"][number]) =>
+    !isHuman(m.id) && m.training.rankCost > 0 && (snap.souls[m.id] ?? 0) >= m.training.rankCost;
+  const filtered = snap.members.filter((m) => {
+    if (partyFilter === "trained") return isHuman(m.id) || m.level > 1;
+    if (partyFilter === "rankable") return canRank(m);
+    if (partyFilter === "high")
+      return isHuman(m.id) || ["传说", "精英"].includes(config.Rules.Species[m.id]?.Tier ?? "");
+    if (partyFilter === "tank") return m.profile.Role === "tank";
+    if (partyFilter === "dps") return m.profile.Role === "melee" || m.profile.Role === "ranged";
+    if (partyFilter === "healer") return m.profile.Role === "healer";
+    return true;
+  });
+  const sorted = [...filtered];
+  if (partySort === "level") {
+    sorted.sort((a, b) => Number(isHuman(b.id)) - Number(isHuman(a.id)) || b.level - a.level || b.rank - a.rank);
+  } else if (partySort === "rank") {
+    sorted.sort((a, b) => Number(isHuman(b.id)) - Number(isHuman(a.id)) || b.rank - a.rank || b.level - a.level);
+  }
+  const filterButtons = (
+    [
+      ["all", `全部 (${snap.members.length})`],
+      ["trained", `主力/已培养 (${snap.members.filter((m) => isHuman(m.id) || m.level > 1).length})`],
+      ["rankable", `可升阶 (${snap.members.filter(canRank).length})`],
+      ["high", "传说/精英"],
+      ["tank", "坦克"],
+      ["dps", "输出"],
+      ["healer", "治疗"],
+    ] as const
+  )
+    .map(([key, label]) =>
+      button(
+        label,
+        () => {
+          partyFilter = key;
+          render();
+        },
+        `filter-pill ${partyFilter === key ? "active" : ""}`,
+      ),
+    )
+    .join("");
+  const sortButtons = (
+    [
+      ["default", "收集顺序"],
+      ["level", "按等级↓"],
+      ["rank", "按阶数↓"],
+    ] as const
+  )
+    .map(([key, label]) =>
+      button(
+        label,
+        () => {
+          partySort = key;
+          render();
+        },
+        `filter-pill ${partySort === key ? "active" : ""}`,
+      ),
+    )
+    .join("");
+  return `<div class="section-intro"><div><h2>一路同行的伙伴</h2><p>人类通过战斗经验成长；怪兽使用经验药水。满能量时，点击战场卡片释放大招。</p></div><span class="tag">${snap.members.length} 位已收集</span></div><div class="party-toolbar"><div class="filter-group">${filterButtons}</div><div class="filter-group">${sortButtons}</div></div><div class="cards-grid">${sorted.length ? sorted.map((m) => memberCard(m)).join("") : '<div class="hint"><p>当前筛选下暂无伙伴，可切换回「全部」查看。</p></div>'}</div>`;
 }
 function skillRankList(id: string, currentRank: number) {
   const ranks = getSkillRankDescriptions(id);
@@ -1094,17 +1251,24 @@ function exportSave() {
 async function importSave(file: File) {
   try {
     if (file.size > 2_000_000) throw new Error("存档超过2MB");
-    const restored = TowerEngine.restore(config, await file.text()),
+    const text = await file.text();
+    if (text.length > 35_000) {
+      toast("正在校验并重放存档进度，请稍候…");
+      await new Promise((r) => window.setTimeout(r, 20));
+    }
+    const restored = TowerEngine.restore(config, text),
       s = restored.getSnapshot();
     confirmAction(
       "导入存档",
       `将替换为第${s.floor}层、${s.gold}金币的试跑。导入后战斗保持暂停。`,
       () => {
+        pinnacleActive = false;
         engine = restored;
         saveHold = false;
         refresh();
         page = snap.battle ? "battle" : "tower";
         selectedFloor = Math.min(snap.floor, config.Floors.length);
+        preserveFloorScroll = null;
         showClearedFloor=false;
         paused = true;
         clock.reset();
@@ -1121,7 +1285,39 @@ async function importSave(file: File) {
 }
 function battlePage() {
   const b = snap.battle!;
-  return `<div class="battle-toolbar"><div>${snap.mode === "playtest" ? `<span class="test-label">TEST · 第${snap.floor}关 · ${snap.playtest?.autoPlay?"策略自动执行":"手动大招"}</span>` : ""}<b id="battle-time">0.00s</b><span> / 300s</span><span class="battle-ticket">补人票 <b id="battle-tickets">${b.tickets}</b> / 3</span></div><div class="button-row">${snap.mode === "playtest" ? button("返回编辑", openEditor, "light") + button("重新 Play", () => startPlaytest(config, snap.playtest!), "light") + (!b.result?button("导出测试记录",()=>{paused=true;clock.reset();render();exportSave();},"light"):"") : ""}${button(paused ? "继续" : "暂停", () => togglePause(), "light", !!b.result, 'id="pause-button"')}${button(
+  const sortedOpeningMembers = [...snap.members].sort((a, mB) => {
+    if (isHuman(a.id) !== isHuman(mB.id)) return Number(isHuman(mB.id)) - Number(isHuman(a.id));
+    if (a.id === "hero") return -1;
+    if (mB.id === "hero") return 1;
+    return (
+      Number(b.opening.includes(mB.id)) - Number(b.opening.includes(a.id)) ||
+      mB.level - a.level ||
+      mB.rank - a.rank
+    );
+  });
+  const sortedReserveMembers = snap.members
+    .filter((m) => !b.units.some((u) => u.id === m.id))
+    .sort((a, mB) => Number(mB.hp > 0) - Number(a.hp > 0) || mB.level - a.level || mB.rank - a.rank);
+  const testControls = pinnacleActive
+    ? button("返回百层殿堂", exitPinnacleTrial, "light") +
+      button("重新挑战殿堂", startPinnacleTrial, "light")
+    : snap.mode === "playtest"
+      ? button("返回编辑", openEditor, "light") +
+        button("重新 Play", () => startPlaytest(config, snap.playtest!), "light") +
+        (!b.result
+          ? button(
+              "导出测试记录",
+              () => {
+                paused = true;
+                clock.reset();
+                render();
+                exportSave();
+              },
+              "light",
+            )
+          : "")
+      : "";
+  return `<div class="battle-toolbar"><div>${pinnacleActive ? `<span class="test-label">终焉殿堂 · 五传说同台</span>` : snap.mode === "playtest" ? `<span class="test-label">TEST · 第${snap.floor}关 · ${snap.playtest?.autoPlay?"策略自动执行":"手动大招"}</span>` : ""}<b id="battle-time">0.00s</b><span> / 300s</span><span class="battle-ticket">补人票 <b id="battle-tickets">${b.tickets}</b> / 3</span></div><div class="button-row">${testControls}${button(paused ? "继续" : "暂停", () => togglePause(), "light", !!b.result, 'id="pause-button"')}${button(
     `${speed}× 速度`,
     () => {
       speed = speed === 1 ? 2 : speed === 2 ? 4 : 1;
@@ -1132,22 +1328,21 @@ function battlePage() {
     "light",
     false,
     'id="speed-button"',
-  )}${button("撤回", () => confirmAction("撤回战斗", "不发放奖励，返回战前检查点后可重新挑战。", () => send({ type: "withdraw" })), "light", !b.started || !!b.result)}</div></div><div class="arena-wrap">${snap.mode === "playtest" && snap.skippedFeatures.length ? `<details class="test-warnings"><summary>已停用 ${snap.skippedFeatures.length} 项未迁移功能</summary><p>${snap.skippedFeatures.map(esc).join("<br>")}</p></details>` : ""}<div id="enemy-casts" class="enemy-cast-warning" role="status" hidden></div><canvas id="battle-canvas" aria-label="实时战场：双方移动、攻击与投射物"></canvas>${!b.started ? `<div class="deployment"><div class="deployment-card"><span class="tag">战前布阵 · 5首发 / 10在场</span><h2>准备好了吗？</h2><p>主角固定首发，公主与怪兽可在此选择。<br>战斗自动进行，满1000能量后手动释放大招。</p><div class="opening-options">${snap.members.map((m) => button(`${name(m.id)} ${b.opening.includes(m.id) ? "✓" : "加入"}`, () => send({ type: "opening", id: m.id }), b.opening.includes(m.id) ? "selected" : "", m.id === "hero" || m.hp <= 0)).join("")}</div>${command({ type: "start" }, "开始交战 →", undefined, "primary large")}${command({ type: "retry" }, "返回整备", undefined, "subtle")}</div></div>` : ""}${b.result ? resultOverlay() : ""}</div><div class="battle-roster">${b.units
+  )}${button("撤回", () => confirmAction("撤回战斗", "不发放奖励，返回战前检查点后可重新挑战。", () => send({ type: "withdraw" })), "light", !b.started || !!b.result)}</div></div><div class="arena-wrap">${snap.mode === "playtest" && snap.skippedFeatures.length ? `<details class="test-warnings"><summary>已停用 ${snap.skippedFeatures.length} 项未迁移功能</summary><p>${snap.skippedFeatures.map(esc).join("<br>")}</p></details>` : ""}<div id="enemy-casts" class="enemy-cast-warning" role="status" hidden></div><canvas id="battle-canvas" aria-label="实时战场：双方移动、攻击与投射物"></canvas>${!b.started ? `<div class="deployment"><div class="deployment-card"><span class="tag">${pinnacleActive ? "终焉殿堂 · 5首发 / 10在场" : "战前布阵 · 5首发 / 10在场"}</span><h2>${pinnacleActive ? "迎战万魔深渊" : "准备好了吗？"}</h2><p>主角固定首发，公主与怪兽可在此选择（已按等级与阶数排序）。<br>战斗自动进行，满1000能量后手动释放大招。</p><div class="opening-options">${sortedOpeningMembers.map((m) => button(`${name(m.id)} ${b.opening.includes(m.id) ? "✓" : "加入"}`, () => send({ type: "opening", id: m.id }), b.opening.includes(m.id) ? "selected" : "", m.id === "hero" || m.hp <= 0)).join("")}</div>${command({ type: "start" }, "开始交战 →", undefined, "primary large")}${pinnacleActive ? button("返回百层殿堂", exitPinnacleTrial, "subtle") : command({ type: "retry" }, "返回整备", undefined, "subtle")}</div></div>` : ""}${b.result ? resultOverlay() : ""}</div><div class="battle-roster">${b.units
     .filter((u) => !u.enemy)
     .map((u) =>
       button(
-        `<div class="battle-unit-top">${portrait(u.kind)}<div><b>${name(u.id)}</b><span id="unit-status-${u.id}">自动交战</span></div></div><div class="metric"><span>HP</span><b id="unit-hp-${u.id}">${u.hp}</b></div><div class="bar health"><i id="unit-health-${u.id}"></i></div><div class="bar energy"><i id="unit-energy-${u.id}"></i></div><div class="ult-caption" id="unit-ult-${u.id}">蓄能中</div>`,
+        `<div class="battle-unit-top">${portrait(u.kind)}<div><b>${name(u.id)} <small>${isHuman(u.id) ? `Lv.${snap.members.find((m) => m.id === u.id)?.level ?? 1}` : `${u.rank}阶`}</small></b><span id="unit-status-${u.id}">自动交战</span></div></div><div class="metric"><span>HP</span><b id="unit-hp-${u.id}">${u.hp}</b></div><div class="bar health"><i id="unit-health-${u.id}"></i></div><div class="bar energy"><i id="unit-energy-${u.id}"></i></div><div class="ult-caption" id="unit-ult-${u.id}">蓄能中</div>`,
         () => send({ type: "ultimate", id: u.id }),
         "battle-unit",
         false,
         `data-unit="${u.id}" aria-label="${name(u.id)}大招"`,
       ),
     )
-    .join("")}${snap.members
-    .filter((m) => !b.units.some((u) => u.id === m.id))
+    .join("")}${sortedReserveMembers
     .map((m) =>
       button(
-        `${portrait(m.id)}<b>${name(m.id)}</b><span>${b.started ? "点击补人" : "等待出场"}</span>`,
+        `${portrait(m.id)}<b>${name(m.id)} <small>Lv.${m.level}</small></b><span>${b.started ? "点击补人" : "等待出场"}</span>`,
         () => send({ type: "reinforce", id: m.id }),
         "battle-unit reserve",
         !b.started || m.id === "hero" || m.hp <= 0 || b.tickets < 1 || b.units.filter(u=>!u.enemy&&u.hp>0).length>=10,
@@ -1179,6 +1374,8 @@ function resultOverlay() {
     totalFloors = config.Floors.length,
     finalWin = win && snap.floor === totalFloors,
     curTitle = config.Encounters.find((e) => e.Id === config.Floors[snap.floor - 1]!.Encounter)!.Title;
+  if (pinnacleActive)
+    return `<div class="result-overlay"><div class="result-card"><p class="eyebrow">PINNACLE PANTHEON · 终焉殿堂</p><h2>${win ? "终焉殿堂制霸 · 万魔臣服！" : b.result === "loss" ? "万魔深渊尚未攻克" : "已撤回终焉殿堂"}</h2><p>终焉殿堂 · ${b.seconds.toFixed(3)}秒 · 五位 5 阶传说同台终极试炼</p>${contributions(b.units.filter((u) => !u.enemy))}<div class="button-row">${button("返回百层通关殿堂", exitPinnacleTrial, "primary")}${button("再次挑战终焉殿堂", startPinnacleTrial)}${button("导出殿堂记录", exportSave)}</div></div></div>`;
   if (snap.mode === "playtest")
     return `<div class="result-overlay"><div class="result-card"><p class="eyebrow">PLAYTEST RESULT · ${snap.configHash}</p><h2>${win ? "测试胜利" : b.result === "loss" ? "测试失败" : "测试已撤回"}</h2><p>第${snap.floor}关 · ${b.seconds.toFixed(3)}秒 · 独立测试，不发放奖励或推进正式进度</p>${contributions(b.units.filter((u) => !u.enemy))}<p>${snap.skippedFeatures.length ? `本次停用了${snap.skippedFeatures.length}项未迁移功能。` : "本次使用的技能均已实现。"}</p><div class="button-row">${button("返回编辑", openEditor, "primary")}${button("重新 Play", () => startPlaytest(config, snap.playtest!))}${button("导出测试记录", exportSave)}</div></div></div>`;
   const princessAlive = b.units.some((u) => !u.enemy && u.id === "princess" && u.hp > 0);
@@ -1238,19 +1435,29 @@ function updateBattleHud() {
           ? "大招吟唱"
           : u.entry > 0
             ? "正在入场"
-            : u.action?.kind === "auto"
-              ? "自动技能"
-              : u.stun > 0 ? "眩晕中"
-                : u.silence > 0 ? "沉默中"
-                : u.root > 0 ? "扎根中"
-                : u.weaken > 0 ? "输出弱化"
-                : u.physicalGuard > 0 ? "物理防护"
-                : u.spellGuard > 0 ? "法术防护"
-                : u.slow > 0 ? "减速中" : "自动交战";
+            : u.petrify > 0
+              ? "石化中"
+              : u.stun > 0
+                ? "眩晕中"
+                : u.silence > 0
+                  ? "沉默中"
+                  : u.root > 0
+                    ? "扎根中"
+                    : u.action?.kind === "auto"
+                      ? "自动技能"
+                      : u.weaken > 0
+                        ? "输出弱化"
+                        : u.physicalGuard > 0
+                          ? "物理防护"
+                          : u.spellGuard > 0
+                            ? "法术防护"
+                            : u.slow > 0
+                              ? "减速中"
+                              : "自动交战";
     if (button) {
       button.disabled =
         !!b.result ||
-        u.hp <= 0 || u.entry > 0 || u.stun > 0 || u.silence > 0 || u.hitStun > 0 || u.action?.kind === "ultimate" ||
+        u.hp <= 0 || u.entry > 0 || u.petrify > 0 || u.stun > 0 || u.silence > 0 || u.hitStun > 0 || u.action?.kind === "ultimate" ||
         u.energy < 1000 ||
         !supportedSkills.has(u.profile.Ultimate);
       button.classList.toggle("ready", u.energy >= 1000 && u.hp > 0);
@@ -1307,7 +1514,7 @@ function frame(time: number) {
     }
     if(snap.battle.result==="victory"&&!document.hidden)visualSeconds+=delta;
     const canvas=document.querySelector<HTMLCanvasElement>("#battle-canvas");
-    if(canvas)drawBattle(canvas,snap,previous,paused?1:clock.alpha,paused&&!!snap.battle?.started,rawName,visualSeconds);
+    if(canvas)drawBattle(canvas,snap,previous,paused?1:clock.alpha,paused&&!!snap.battle?.started,rawName,visualSeconds,skill);
   }
   requestAnimationFrame(frame);
 }

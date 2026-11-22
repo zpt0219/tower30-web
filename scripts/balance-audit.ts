@@ -40,6 +40,7 @@ const exportCheckpointsMode = args.includes("--export-checkpoints");
 const exportCheckpointsDir =
   getArg("--export-checkpoints") ??
   (exportCheckpointsMode ? ".tools/checkpoints" : undefined);
+const exportGodotBossesDir = getArg("--export-godot-bosses");
 const checkpointFloorsArg = getArg("--checkpoint-floors");
 const checkpointArchetypesArg = getArg("--checkpoint-archetypes");
 const archetypesArg = getArg("--archetypes");
@@ -331,6 +332,7 @@ function runArchetype(
   options?: {
     stopAfterFloor?: number;
     onPreBattle?: (floor: number, engine: TowerEngine) => void;
+    onPreFinish?: (floor: number, engine: TowerEngine) => void;
   },
 ): RunSummary {
   const e = new TowerEngine(config, runSeed);
@@ -622,6 +624,7 @@ function runArchetype(
       };
     }
 
+    options?.onPreFinish?.(f, e);
     e.dispatch({ type: "finish" });
     const after = e.getSnapshot();
     floors.push({
@@ -994,6 +997,29 @@ function exportCheckpoints(outDir: string) {
 }
 
 async function main() {
+  if (exportGodotBossesDir) {
+    fs.mkdirSync(exportGodotBossesDir, { recursive: true });
+    const targetBosses = new Set([10, 20, 100]);
+    runArchetype("smart_princess", "正常主力（带公主+集中养宠）", seed, {
+      onPreFinish: (floor, engine) => {
+        if (!targetBosses.has(floor)) return;
+        const wrapped = JSON.stringify({
+          format: "tower30-godot-session",
+          version: 1,
+          core: engine.serialize(),
+          stage: "report",
+        });
+        const outPath = path.join(
+          exportGodotBossesDir,
+          `native-boss-${floor}-unclaimed.json`,
+        );
+        fs.writeFileSync(outPath, wrapped, "utf8");
+      },
+    });
+    console.log(`已生成 Godot 100层 Boss 检查点 (F10/F20/F100) -> ${exportGodotBossesDir}`);
+    return;
+  }
+
   if (exportCheckpointsDir) {
     exportCheckpoints(exportCheckpointsDir);
     return;
