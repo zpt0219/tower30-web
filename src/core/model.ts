@@ -120,6 +120,8 @@ export interface Unit extends Contribution {
   disarm: number;
   energyLock: number;
   stealth: number;
+  invuln: number;
+  superArmor: number;
   undying: number;
   reviveUsed: boolean;
   petrify: number;

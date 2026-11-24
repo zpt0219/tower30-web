@@ -1,5 +1,10 @@
 import type { Snapshot } from "../core/engine";
 import {battlePose} from "./pose";
+import {
+  collectRangedSpellBolts,
+  computeUnitAttackFx,
+  spellPalette,
+} from "./attack-fx";
 import type { Event, Unit } from "../core/model";
 import { config as visualConfig } from "../data/load";
 import type { Config } from "../core/config";
@@ -214,16 +219,51 @@ export function drawBattle(
   };
   const units = [...b.units].sort((a, b) => a.z - b.z);
   const unitSize = Math.max(26, Math.min(48, h * 0.14));
+  const battleOrigin = s.seconds - b.seconds;
+  const battleNow = b.result ? b.seconds : Math.max(b.seconds, visualSeconds);
+  const unitScreenPos = (unit: Unit) => {
+    const pos = interp(unit);
+    return { x: px(pos.x), y: pz(pos.z) };
+  };
+  const slashQueue: {
+    progress: number;
+    targetX: number;
+    targetY: number;
+    critical: boolean;
+    color: string;
+    dirX: number;
+  }[] = [];
   for (const u of units) {
-    const pos = interp(u),
-      x = px(pos.x),
-      y = pz(pos.z),
+    const basePos = unitScreenPos(u),
       size = unitSize;
+    const fx = computeUnitAttackFx(
+      u,
+      b.units,
+      s.events,
+      battleOrigin,
+      battleNow,
+      b.result,
+      size,
+      unitScreenPos,
+    );
+    const x = basePos.x + fx.dx;
+    const y = basePos.y + fx.dy;
+    if (fx.slash) {
+      slashQueue.push({ ...fx.slash, dirX: fx.castDirX });
+    }
     c.save();
-    c.globalAlpha = u.hp <= 0 ? 0.22 : u.entry > 0 ? 0.55 : u.stealth > 0 ? 0.42 : 1;
+    c.globalAlpha = u.hp <= 0 ? 0.22 : u.entry > 0 ? 0.55 : u.invuln > 0 ? 0.58 : u.stealth > 0 ? 0.42 : 1;
     c.fillStyle = "#17261b70";
     c.beginPath();
-    c.ellipse(x, y + size * 0.08, size * 0.65, size * 0.2, 0, 0, Math.PI * 2);
+    c.ellipse(
+      x,
+      basePos.y + size * 0.08,
+      size * (0.65 + fx.lungeAmount * 0.14),
+      size * 0.2,
+      0,
+      0,
+      Math.PI * 2,
+    );
     c.fill();
     if (u.action?.kind === "ultimate") {
       c.strokeStyle = "#ffe1a4";
@@ -231,7 +271,7 @@ export function drawBattle(
       c.beginPath();
       c.ellipse(
         x,
-        y + size * 0.08,
+        basePos.y + size * 0.08,
         size * 0.85,
         size * 0.28,
         0,
@@ -241,6 +281,14 @@ export function drawBattle(
       c.stroke();
     }
     const pose=battlePose(u,previous?.units.find(v=>v.id===u.id),b.units,b.result,visualSeconds,sizes.get(u.kind)??16);
+    // Manta-style split afterimages during brief invulnerability frames
+    if (u.hp > 0 && u.invuln > 0) {
+      c.save();
+      c.globalAlpha = 0.28;
+      sprite(c, u.kind, x - size * 0.28, y - 2, size, pose.frame, false, pose.row);
+      sprite(c, u.kind, x + size * 0.28, y - 2, size, pose.frame, false, pose.row);
+      c.restore();
+    }
     sprite(
       c,
       u.kind,
@@ -251,6 +299,50 @@ export function drawBattle(
       false,
       pose.row,
     );
+    if (u.hp > 0 && u.invuln > 0) {
+      c.save();
+      c.strokeStyle = "#9ef5ff";
+      c.lineWidth = 2.5;
+      c.shadowColor = "#7eeeff";
+      c.shadowBlur = 12;
+      c.beginPath();
+      c.ellipse(x, y - size * 0.5, size * 0.72, size * 0.92, 0, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    } else if (u.hp > 0 && u.superArmor > 0) {
+      c.save();
+      c.strokeStyle = "#ffd166";
+      c.lineWidth = 2.5;
+      c.shadowColor = "#ffb703";
+      c.shadowBlur = 10;
+      c.beginPath();
+      c.ellipse(x, y - size * 0.5, size * 0.68, size * 0.88, 0, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
+    if (fx.castingFlare > 0.05) {
+      const flareX = x + fx.castDirX * size * 0.44;
+      const flareY = y - size * 0.5;
+      const r = size * (0.14 + 0.18 * fx.castingFlare);
+      c.save();
+      c.globalAlpha = Math.min(0.9, fx.castingFlare * 0.95);
+      c.fillStyle = fx.palette.glow;
+      c.shadowColor = fx.palette.glow;
+      c.shadowBlur = 12;
+      c.beginPath();
+      c.arc(flareX, flareY, r, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = fx.palette.ring;
+      c.lineWidth = 1.6;
+      c.beginPath();
+      c.arc(flareX, flareY, r * 1.45, 0, Math.PI * 2);
+      c.stroke();
+      c.fillStyle = fx.palette.core;
+      c.beginPath();
+      c.arc(flareX, flareY, r * 0.45, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
     if (u.hp > 0 && u.barrier > 0) {
       c.strokeStyle = "#c6f4e7"; c.lineWidth = 2;
       c.beginPath(); c.ellipse(x,y-size*.5,size*.65,size*.9,0,0,Math.PI*2); c.stroke();
@@ -290,6 +382,8 @@ export function drawBattle(
       c.shadowBlur = 4;
       c.fillText(names(u.kind), x, y + size * 0.45);
       const statusTags = [
+        u.invuln > 0 ? "无敌" : "",
+        u.superArmor > 0 ? "霸体" : "",
         u.petrify > 0 ? "石化" : "",
         u.undying > 0 ? "不死" : "",
         u.stealth > 0 ? "隐身" : "",
@@ -335,15 +429,148 @@ export function drawBattle(
     }
     c.restore();
   }
-  for (const p of b.projectiles) {
-    c.fillStyle = p.rule.Family === "water" ? "#9de1e3" : "#f4e2a8";
-    c.shadowColor = c.fillStyle;
+  // Melee slash arcs & impact sparks
+  for (const sl of slashQueue) {
+    const fade = Math.max(0, 1 - sl.progress);
+    const radius = unitSize * (0.42 + sl.progress * 0.26);
+    const baseAngle = sl.dirX >= 0 ? 0 : Math.PI;
+    c.save();
+    c.globalAlpha = fade * 0.92;
+    c.strokeStyle = sl.color;
+    c.lineWidth = sl.critical ? 4.5 : 3.2;
+    c.lineCap = "round";
+    c.shadowColor = sl.color;
     c.shadowBlur = 10;
     c.beginPath();
-    const old=previous?.projectiles.find(v=>v.id===p.id),x=old?old.x+(p.x-old.x)*alpha:p.x,z=old?old.z+(p.z-old.z)*alpha:p.z;
-    c.arc(px(x), pz(z) - unitSize * 0.4, 4, 0, Math.PI * 2);
+    c.arc(sl.targetX, sl.targetY, radius, baseAngle - 0.95, baseAngle + 0.95);
+    c.stroke();
+    c.strokeStyle = "#fffdf2";
+    c.lineWidth = 1.6;
+    c.beginPath();
+    c.arc(sl.targetX, sl.targetY, radius * 0.86, baseAngle - 0.65, baseAngle + 0.65);
+    c.stroke();
+    c.restore();
+  }
+
+  // Real core ranged projectiles (enhanced glowing spell bolts with directional trail)
+  const unitById = new Map(b.units.map((u) => [u.id, u]));
+  for (const p of b.projectiles) {
+    const owner = unitById.get(p.owner);
+    const target = unitById.get(p.target);
+    const palette = spellPalette(owner?.kind ?? "", p.rule.Family);
+    const old = previous?.projectiles.find((v) => v.id === p.id);
+    const curX = old ? old.x + (p.x - old.x) * alpha : p.x;
+    const curZ = old ? old.z + (p.z - old.z) * alpha : p.z;
+    const sx = px(curX);
+    const sy = pz(curZ) - unitSize * 0.45;
+    let vx = old ? px(p.x) - px(old.x) : target ? px(target.x) - sx : owner?.enemy ? -1 : 1;
+    let vy = old ? pz(p.z) - pz(old.z) : target ? pz(target.z) - unitSize * 0.45 - sy : 0;
+    const len = Math.hypot(vx, vy) || 1;
+    vx /= len;
+    vy /= len;
+    const tailLen = Math.max(16, unitSize * 0.55);
+    c.save();
+    const grad = c.createLinearGradient(sx, sy, sx - vx * tailLen, sy - vy * tailLen);
+    grad.addColorStop(0, palette.glow);
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    c.strokeStyle = grad;
+    c.lineWidth = 5;
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(sx, sy);
+    c.lineTo(sx - vx * tailLen, sy - vy * tailLen);
+    c.stroke();
+    c.fillStyle = palette.glow;
+    c.shadowColor = palette.glow;
+    c.shadowBlur = 12;
+    c.beginPath();
+    c.arc(sx, sy, 5.5, 0, Math.PI * 2);
     c.fill();
-    c.shadowBlur = 0;
+    c.fillStyle = palette.core;
+    c.beginPath();
+    c.arc(sx, sy, 2.6, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+
+  // Synthesized visual spell bolts & beams for instant ranged skills/ultimates
+  const spellBolts = collectRangedSpellBolts(
+    b.units,
+    s.events,
+    battleOrigin,
+    battleNow,
+    b.result,
+  );
+  for (const bolt of spellBolts) {
+    const actor = unitById.get(bolt.actorId);
+    const target = unitById.get(bolt.targetId);
+    if (!actor || !target) continue;
+    const aPos = unitScreenPos(actor);
+    const tPos = unitScreenPos(target);
+    const ax = aPos.x + (tPos.x >= aPos.x ? 1 : -1) * unitSize * 0.35;
+    const ay = aPos.y - unitSize * 0.5;
+    const tx = tPos.x;
+    const ty = tPos.y - unitSize * 0.48;
+    c.save();
+    if (bolt.isBeam) {
+      const fade = Math.max(0, 1 - bolt.age / 0.24);
+      c.globalAlpha = fade;
+      c.strokeStyle = bolt.palette.glow;
+      c.lineWidth = bolt.critical ? 7 : 5;
+      c.lineCap = "round";
+      c.shadowColor = bolt.palette.glow;
+      c.shadowBlur = 14;
+      c.beginPath();
+      c.moveTo(ax, ay);
+      c.lineTo(tx, ty);
+      c.stroke();
+      c.strokeStyle = bolt.palette.core;
+      c.lineWidth = 2.2;
+      c.beginPath();
+      c.moveTo(ax, ay);
+      c.lineTo(tx, ty);
+      c.stroke();
+    } else if (bolt.progress <= 1) {
+      const t = Math.max(0, Math.min(1, bolt.progress));
+      const arcY = -Math.sin(Math.PI * t) * Math.min(20, unitSize * 0.45);
+      const bx = ax + (tx - ax) * t;
+      const by = ay + (ty - ay) * t + arcY;
+      const prevT = Math.max(0, t - 0.18);
+      const prevArcY = -Math.sin(Math.PI * prevT) * Math.min(20, unitSize * 0.45);
+      const px0 = ax + (tx - ax) * prevT;
+      const py0 = ay + (ty - ay) * prevT + prevArcY;
+      const grad = c.createLinearGradient(bx, by, px0, py0);
+      grad.addColorStop(0, bolt.palette.glow);
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      c.strokeStyle = grad;
+      c.lineWidth = bolt.critical ? 6.5 : 5;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(bx, by);
+      c.lineTo(px0, py0);
+      c.stroke();
+      c.fillStyle = bolt.palette.glow;
+      c.shadowColor = bolt.palette.glow;
+      c.shadowBlur = 14;
+      c.beginPath();
+      c.arc(bx, by, bolt.critical ? 7 : 5.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = bolt.palette.core;
+      c.beginPath();
+      c.arc(bx, by, bolt.critical ? 3.2 : 2.5, 0, Math.PI * 2);
+      c.fill();
+    }
+    // Impact burst ring on arrival
+    if (bolt.progress >= 0.78) {
+      const burstT = Math.min(1, (bolt.progress - 0.78) / 0.82);
+      c.globalAlpha = Math.max(0, 1 - burstT) * 0.85;
+      c.strokeStyle = bolt.palette.ring;
+      c.lineWidth = bolt.critical ? 3 : 2.2;
+      c.beginPath();
+      c.arc(tx, ty, unitSize * (0.18 + burstT * 0.45), 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.restore();
   }
   for (const e of s.events.filter(
     (e) => ["hit", "heal", "dodge", "control", "cancel", "ward"].includes(e.kind) && visualSeconds-(e.seconds-(s.seconds-b.seconds)) < .85,

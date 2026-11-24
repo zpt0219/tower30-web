@@ -5,15 +5,19 @@ import raw from "../data/tower/trial.json";
 import {
   ARCHETYPE_SPECS,
   DEFAULT_AUDIT_SEEDS,
+  PRESET_META_POOLS,
   buildSeedList,
   inspectTrialEconomy,
   mean,
   median,
   runArchetype,
   runSpeciesBenchmark,
+  runSymmetricMatchup,
+  runTierMetaMatrix,
   summarizeMultiSeed,
   type Archetype,
   type FloorMetric,
+  type MetaPoolKey,
   type RunSummary,
   type SingleSeedAudit,
 } from "../src/core/audit";
@@ -31,6 +35,8 @@ const args = process.argv.slice(2);
 const showAllFloors = args.includes("--detail");
 const workerJsonMode = args.includes("--worker-json");
 const benchmarkMode = args.includes("--benchmark");
+const metaMode = args.includes("--meta");
+const metaPoolArg = getArg("--meta");
 const verifyTrialMode = args.includes("--verify-trial");
 const seedArg = getArg("--seed");
 const seed = seedArg ? Number(seedArg) : DEFAULT_AUDIT_SEEDS[0]!;
@@ -203,7 +209,7 @@ async function runMultiSeed(seeds: number[], concurrency: number) {
       .join(", ");
     console.log(`[${agg.archetype}] ${agg.label}`);
     console.log(
-      `  通关率: ${agg.passed}/${agg.seeds} (${agg.passRate}%, 全5阶:${agg.rank5Passed}/${agg.passed}) | 通关层数 min/med/max: ${agg.clearedMin}/${agg.clearedMedian.toFixed(0)}/${agg.clearedMax}`,
+      `  通关率: ${agg.passed}/${agg.seeds} (${Math.round(agg.passRate * 100)}%, 全5阶:${agg.rank5Passed}/${agg.passed}) | 通关层数 min/med/max: ${agg.clearedMin}/${agg.clearedMedian.toFixed(0)}/${agg.clearedMax}`,
     );
     console.log(
       `  最低胜场余血 min/med: ${agg.minWinHpMin.toFixed(1)}% / ${agg.minWinHpMedian.toFixed(1)}% | 平均余血 med: ${agg.avgWinHpMedian.toFixed(1)}% | 阵亡 med: ${agg.deathsMedian.toFixed(0)} | 住宿 med: ${agg.restsMedian.toFixed(0)} | 结余金币 med: ${agg.finalGoldMedian.toFixed(0)}`,
@@ -257,17 +263,16 @@ function runBenchmarkCli() {
   const report = runSpeciesBenchmark(config, { level, rank, seed });
 
   console.log(
-    `\n=== 翠庭试炼 41物种同级同阶强度横评 (Lv.${report.level} R${report.rank}, seed=${report.seed}, hash=${report.configHash}) ===`,
+    `\n=== 翠庭试炼 41物种分职责边际横评 (Lv.${report.level} R${report.rank}, seed=${report.seed}, hash=${report.configHash}) ===\n`,
   );
-  console.log(`1v1 基准对手: ${report.duelOpponents.join(", ")}\n`);
   console.log(
-    "排名 | 物种                  | 品阶 | 定位   | 综合分 | 同阶比 | 判定 | 1v1胜率 | 团战DPS | 团战HPS | 护盾/s | 控制",
+    "排名 | 物种                  | 品阶 | 职责桶  | 评分  | 同桶比 | 判定 | 整队胜率 | 均余血 | 存活 | 个人DPS | 护盾/s | 躲技 | 控制 | TTK",
   );
   for (let i = 0; i < report.rows.length; i++) {
     const r = report.rows[i]!;
     const label = `${r.name}(${r.id})`;
     console.log(
-      `${String(i + 1).padStart(3, " ")}  | ${label.padEnd(21, " ")} | ${r.tier} | ${r.role.padEnd(6, " ")} | ${r.powerScore.toFixed(1).padStart(6, " ")} | ${`${Math.round(r.tierRatio * 100)}%`.padStart(6, " ")} | ${r.verdict} | ${`${r.duelWins}/${r.duelTotal}`.padStart(7, " ")} | ${r.teamDps.toFixed(1).padStart(7, " ")} | ${r.teamHps.toFixed(1).padStart(7, " ")} | ${r.teamShieldPs.toFixed(1).padStart(6, " ")} | ${String(r.teamControls).padStart(4, " ")}`,
+      `${String(i + 1).padStart(3, " ")}  | ${label.padEnd(21, " ")} | ${r.tier} | ${r.roleBucket.padEnd(7, " ")} | ${r.powerScore.toFixed(1).padStart(5, " ")} | ${`${Math.round(r.tierRatio * 100)}%`.padStart(6, " ")} | ${r.verdict} | ${`${Math.round(r.teamWinRate * 100)}%`.padStart(8, " ")} | ${`${r.teamHpPct}%`.padStart(6, " ")} | ${r.teamAlive.toFixed(1).padStart(4, " ")} | ${r.teamDps.toFixed(1).padStart(7, " ")} | ${r.teamShieldPs.toFixed(1).padStart(6, " ")} | ${r.teamDodges.toFixed(1).padStart(4, " ")} | ${r.teamControls.toFixed(1).padStart(4, " ")} | ${`${r.avgSeconds}s`.padStart(5, " ")}`,
     );
   }
 
@@ -278,16 +283,16 @@ function runBenchmarkCli() {
     const over = slice.filter((r) => r.verdict === "偏强");
     const under = slice.filter((r) => r.verdict === "偏弱");
     console.log(
-      `\n[${tier} · ${slice.length}只] 综合分 min/med/mean/max = ${Math.min(...scores).toFixed(1)} / ${median(scores).toFixed(1)} / ${mean(scores).toFixed(1)} / ${Math.max(...scores).toFixed(1)}`,
+      `\n[${tier} · ${slice.length}只] 边际分 min/med/mean/max = ${Math.min(...scores).toFixed(1)} / ${median(scores).toFixed(1)} / ${mean(scores).toFixed(1)} / ${Math.max(...scores).toFixed(1)}`,
     );
     if (over.length) {
       console.log(
-        `  偏强 (≥128%): ${over.map((x) => `${x.name}(${x.id}, ${Math.round(x.tierRatio * 100)}%)`).join("、")}`,
+        `  偏强 (≥125%): ${over.map((x) => `${x.name}(${x.id}/${x.roleBucket}, ${Math.round(x.tierRatio * 100)}%)`).join("、")}`,
       );
     }
     if (under.length) {
       console.log(
-        `  偏弱 (≤72%): ${under.map((x) => `${x.name}(${x.id}, ${Math.round(x.tierRatio * 100)}%)`).join("、")}`,
+        `  偏弱 (≤78%): ${under.map((x) => `${x.name}(${x.id}/${x.roleBucket}, ${Math.round(x.tierRatio * 100)}%)`).join("、")}`,
       );
     }
   }
@@ -296,6 +301,56 @@ function runBenchmarkCli() {
     fs.mkdirSync(path.dirname(path.resolve(jsonOut)), { recursive: true });
     fs.writeFileSync(jsonOut, JSON.stringify(report, null, 2));
     console.log(`\n已写入 41 物种横评 JSON: ${jsonOut}`);
+  }
+}
+
+function runMetaCli() {
+  const level = levelArg ? Math.max(1, Math.min(50, Number(levelArg))) : 25;
+  const rank = rankArg ? Math.max(1, Math.min(5, Number(rankArg))) : 5;
+  const seedsPerSide = seedCount > 0 ? seedCount : 5;
+  const pools: MetaPoolKey[] =
+    metaPoolArg && Object.hasOwn(PRESET_META_POOLS, metaPoolArg)
+      ? [metaPoolArg as MetaPoolKey]
+      : ["normal", "elite", "legendary", "mixed_ne", "mixed_all"];
+
+  // Mirror symmetry self-check first
+  const mirrorSquad = PRESET_META_POOLS.mixed_all.squads[4]!.members;
+  const mirror = runSymmetricMatchup(config, mirrorSquad, mirrorSquad, {
+    level,
+    rank,
+    seedCount: seedsPerSide,
+  });
+  console.log(
+    `\n=== 对称竞技场镜像校准 (Lv.${level} R${rank}, ${mirror.totalGames}局) ===\n  全传说菜刀镜像内战: 双边 ${Math.round(mirror.aWinRate * 100)}% (主场 ${mirror.homeWins}/${mirror.seeds.length}, 客场 ${mirror.awayWins}/${mirror.seeds.length}, 均TTK ${mirror.avgSeconds}s)`,
+  );
+
+  const reports = [];
+  for (const pool of pools) {
+    const r = runTierMetaMatrix(config, pool, { level, rank, seedCount: seedsPerSide });
+    reports.push(r);
+    console.log(
+      `\n=== ${r.title} 圆桌对抗矩阵 (Lv.${r.level} R${r.rank}, 每对阵 ${r.seeds.length * 2} 局, 均TTK=${r.avgTtk}s) ===`,
+    );
+    console.log(
+      `  健康判定: 菜刀受控=${r.verdicts.cleaverControlled ? "PASS" : "FAIL"}(max ${Math.round(r.cleaverMaxWinRate * 100)}%) | 无唯一霸主=${r.verdicts.noDominantRational ? "PASS" : "FAIL"}(max ${Math.round(r.rationalMaxAvgWinRate * 100)}%) | TTK=${r.verdicts.ttkHealthy ? "PASS" : "FAIL"}(${r.avgTtk}s)`,
+    );
+    const colHeader = r.squads.map((_, j) => `S${j + 1}`.padStart(6, " ")).join(" ");
+    console.log(`  阵容                        | ${colHeader} | 胜菜刀 | 合理均 | TTK`);
+    r.squads.forEach((sq, i) => {
+      const cells = r.matrix[i]!
+        .map((c, j) => (i === j ? "   —  " : `${Math.round(c.winRate * 100)}%`.padStart(6, " ")))
+        .join(" ");
+      const vc = sq.vsCleaverWinRate === null ? "  —  " : `${Math.round(sq.vsCleaverWinRate * 100)}%`.padStart(5, " ");
+      console.log(
+        `  S${i + 1} ${sq.label.padEnd(23, " ")} | ${cells} | ${vc}  | ${`${Math.round(sq.vsRationalWinRate * 100)}%`.padStart(5, " ")}  | ${`${sq.avgSeconds}s`.padStart(5, " ")}`,
+      );
+    });
+  }
+
+  if (jsonOut) {
+    fs.mkdirSync(path.dirname(path.resolve(jsonOut)), { recursive: true });
+    fs.writeFileSync(jsonOut, JSON.stringify({ mirror, reports }, null, 2));
+    console.log(`\n已写入流派圆桌矩阵 JSON: ${jsonOut}`);
   }
 }
 
@@ -442,6 +497,11 @@ async function main() {
 
   if (benchmarkMode) {
     runBenchmarkCli();
+    return;
+  }
+
+  if (metaMode) {
+    runMetaCli();
     return;
   }
 

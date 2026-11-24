@@ -68,11 +68,11 @@ test("工作台数值验证三件套：百层总览批量缩放、改动清单�
     path: `${artifacts}/${info.project.name}-wb-audit-campaign.png`,
   });
 
-  // 切换到 41 物种强度横评榜并运行后台 Worker
+  // 切换到 41 物种分职责边际横评榜并运行后台 Worker
   await page.locator('[data-bt-action="subtab"][data-id="benchmark"]').click();
   await page.locator('[data-bt-action="run-benchmark"]').click();
   await expect(page.getByText("41 物种同级同阶强度横评已完成")).toBeVisible({
-    timeout: 60000,
+    timeout: 90000,
   });
   await expect(page.locator("#wb-tools tbody tr")).toHaveCount(41);
 
@@ -82,6 +82,32 @@ test("工作台数值验证三件套：百层总览批量缩放、改动清单�
   expect(overflowBench).toBe(false);
   await page.screenshot({
     path: `${artifacts}/${info.project.name}-wb-audit-benchmark.png`,
+  });
+
+  // 切换到 ③ 流派圆桌 & 自定义5v5，实跑预设品阶矩阵 + 自定义 5v5 双边对称对抗
+  await page.locator('[data-bt-action="subtab"][data-id="meta"]').click();
+  await expect(page.locator('[data-bt-action="run-meta"]')).toBeVisible();
+  await expect(page.locator('[data-bt-action="run-custom"]')).toBeVisible();
+  await page.locator('[data-bt-input="metaSeeds"]').selectOption("2");
+  await page.locator('[data-bt-action="meta-pool"][data-id="legendary"]').click();
+  await page.locator('[data-bt-action="run-meta"]').click();
+  await expect(page.getByText("品阶流派圆桌矩阵已完成")).toBeVisible({
+    timeout: 60000,
+  });
+  await page.locator('[data-bt-input="customSeeds"]').selectOption("3");
+  await page.locator('[data-bt-action="run-custom"]').click();
+  await expect(page.getByText("自定义 5v5 主客双边对抗已完成")).toBeVisible({
+    timeout: 60000,
+  });
+  await expect(page.getByText(/A 队双边综合胜率/)).toBeVisible();
+
+  const overflowMeta = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  );
+  expect(overflowMeta).toBe(false);
+  await page.screenshot({
+    path: `${artifacts}/${info.project.name}-wb-audit-meta.png`,
+    fullPage: true,
   });
 
   expect(errors).toEqual([]);

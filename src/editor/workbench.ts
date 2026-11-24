@@ -815,7 +815,7 @@ export class Workbench {
     if(el.dataset.sim){this.comparison.input(el as HTMLInputElement|HTMLSelectElement,this.project.setup);return;}
     if (
       (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) &&
-      (el.dataset.btInput || el.dataset.btArch || el.dataset.btEcon || el.dataset.btOffer)
+      (el.dataset.btInput || el.dataset.btArch || el.dataset.btEcon || el.dataset.btOffer || el.dataset.btTeam)
     ) {
       this.balanceTools.handleInput(el);
       return;

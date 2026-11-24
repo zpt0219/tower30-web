@@ -261,6 +261,40 @@
   padding: 4px 8px;
   font-size: 12px;
 }
+.bt-custom-slots {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+.bt-custom-slots select {
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.bt-matrix-table td {
+  text-align: center;
+}
+.bt-mat-diag {
+  background: #ece2cc;
+  color: #8a7b63;
+}
+.bt-mat-win {
+  background: #d7ebd0;
+  color: #1f4d26;
+}
+.bt-mat-loss {
+  background: #f5d3c9;
+  color: #822217;
+}
+.bt-mat-even {
+  background: #f7eed9;
+  color: #554834;
+}
+.bt-muted {
+  color: #7c6e55;
+  font-weight: 400;
+}
 @media (max-width: 960px) {
   .bt-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

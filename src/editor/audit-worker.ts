@@ -2,8 +2,11 @@ import {
   ARCHETYPE_SPECS,
   runArchetype,
   runSpeciesBenchmark,
+  runSymmetricMatchup,
+  runTierMetaMatrix,
   summarizeMultiSeed,
   type Archetype,
+  type MetaPoolKey,
   type SingleSeedAudit,
 } from "../core/audit";
 import type { Config } from "../core/config";
@@ -23,6 +26,23 @@ type WorkerRequest =
       level: number;
       rank: number;
       seed: number;
+    }
+  | {
+      kind: "meta-matrix";
+      config: Config;
+      pool: MetaPoolKey;
+      level: number;
+      rank: number;
+      seedCount: number;
+    }
+  | {
+      kind: "custom-matchup";
+      config: Config;
+      teamA: string[];
+      teamB: string[];
+      level: number;
+      rank: number;
+      seedCount: number;
     };
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
@@ -84,7 +104,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
             type: "progress",
             done,
             total: totalSteps,
-            label: `草稿横评 (${done}/${req.config.Species.length}) · ${id}`,
+            label: `草稿分职责边际横评 (${done}/${req.config.Species.length}) · ${id}`,
           });
         },
       });
@@ -108,6 +128,40 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         report,
         baselineReport,
       });
+      return;
+    }
+
+    if (req.kind === "meta-matrix") {
+      const report = runTierMetaMatrix(req.config, req.pool, {
+        level: req.level,
+        rank: req.rank,
+        seedCount: req.seedCount,
+        onProgress: (done, total, label) => {
+          self.postMessage({
+            type: "progress",
+            done,
+            total,
+            label: `圆桌矩阵 (${done}/${total}) · ${label}`,
+          });
+        },
+      });
+      self.postMessage({ type: "meta-complete", report });
+      return;
+    }
+
+    if (req.kind === "custom-matchup") {
+      self.postMessage({
+        type: "progress",
+        done: 0,
+        total: 1,
+        label: `正在运行主客双边对称 5v5（${req.seedCount * 2} 局）…`,
+      });
+      const report = runSymmetricMatchup(req.config, req.teamA, req.teamB, {
+        level: req.level,
+        rank: req.rank,
+        seedCount: req.seedCount,
+      });
+      self.postMessage({ type: "custom-complete", report });
     }
   } catch (err) {
     self.postMessage({

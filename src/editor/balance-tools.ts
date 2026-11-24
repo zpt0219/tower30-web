@@ -1,5 +1,6 @@
 import {
   ARCHETYPE_SPECS,
+  PRESET_META_POOLS,
   buildSeedList,
   diffConfigs,
   formatDiffMarkdown,
@@ -8,9 +9,13 @@ import {
   type Archetype,
   type ArchetypeAggregate,
   type DiffEntry,
+  type MetaPoolKey,
+  type RoleBucket,
   type SingleSeedAudit,
   type SpeciesBenchmarkReport,
   type SpeciesBenchmarkRow,
+  type SymmetricMatchupReport,
+  type TierMetaMatrixReport,
 } from "../core/audit";
 import { validateConfig, type Config } from "../core/config";
 import { clone } from "../core/math";
@@ -25,15 +30,24 @@ const esc = (v: unknown) =>
       ]!,
   );
 
-type AuditSubTab = "campaign" | "benchmark";
+type AuditSubTab = "campaign" | "benchmark" | "meta";
 type BenchSort =
   | "powerScore"
-  | "duelWinRate"
+  | "teamWinRate"
+  | "teamHpPct"
   | "teamDps"
   | "teamHps"
   | "teamShieldPs"
+  | "teamDodges"
   | "teamControls"
   | "tierRatio";
+
+const BUCKET_LABELS: Record<RoleBucket, string> = {
+  tank: "前排坦克",
+  support: "辅助控场",
+  melee: "近战输出",
+  ranged: "远程输出",
+};
 
 export class BalanceTools {
   // Overview tab state
@@ -67,11 +81,38 @@ export class BalanceTools {
   private benchRank = 5;
   private benchCompareBaseline = false;
   private benchTierFilter = "all";
+  private benchRoleFilter: "all" | RoleBucket = "all";
   private benchSort: BenchSort = "powerScore";
   private benchResult: {
     report: SpeciesBenchmarkReport;
     baselineReport: SpeciesBenchmarkReport | null;
   } | null = null;
+
+  // Meta Matrix + Custom Symmetric 5v5 state
+  private metaPool: MetaPoolKey = "normal";
+  private metaLevel = 25;
+  private metaRank = 5;
+  private metaSeeds = 5;
+  private metaResult: TierMetaMatrixReport | null = null;
+
+  private customTeamA: string[] = [
+    "pharaoh_beast",
+    "shaman_orc",
+    "skeleton_lich_king",
+    "nightmare_dragon",
+    "emerald_venom_drake",
+  ];
+  private customTeamB: string[] = [
+    "medusa",
+    "skeleton_lich_king",
+    "flame_warrior",
+    "nightmare_dragon",
+    "doomsday_satan",
+  ];
+  private customLevel = 25;
+  private customRank = 5;
+  private customSeeds = 5;
+  private customResult: SymmetricMatchupReport | null = null;
 
   // Diff tab state
   private diffCategory: "all" | DiffEntry["category"] = "all";
@@ -270,11 +311,18 @@ export class BalanceTools {
         </div>
         <div class="bt-filter-row">
           <button data-bt-action="subtab" data-id="campaign" class="${this.subTab === "campaign" ? "active" : ""}">① 百层全流程体检</button>
-          <button data-bt-action="subtab" data-id="benchmark" class="${this.subTab === "benchmark" ? "active" : ""}">② 41物种强度横评榜</button>
+          <button data-bt-action="subtab" data-id="benchmark" class="${this.subTab === "benchmark" ? "active" : ""}">② 41物种分职责边际榜</button>
+          <button data-bt-action="subtab" data-id="meta" class="${this.subTab === "meta" ? "active" : ""}">③ 流派圆桌 & 自定义5v5</button>
         </div>
       </div>
       ${progressBar}
-      ${this.subTab === "campaign" ? this.renderCampaignTab(draft, running) : this.renderBenchmarkTab(draft, running)}
+      ${
+        this.subTab === "campaign"
+          ? this.renderCampaignTab(draft, running)
+          : this.subTab === "benchmark"
+            ? this.renderBenchmarkTab(draft, running)
+            : this.renderMetaTab(draft, running)
+      }
     </section>`;
   }
 
@@ -404,6 +452,7 @@ export class BalanceTools {
     const baseMap = new Map(res?.baselineReport?.rows.map((r) => [r.id, r]) ?? []);
     const filtered = (res?.report.rows ?? [])
       .filter((r) => {
+        if (this.benchRoleFilter !== "all" && r.roleBucket !== this.benchRoleFilter) return false;
         if (this.benchTierFilter === "all") return true;
         if (this.benchTierFilter === "anomaly") return r.verdict !== "正常";
         return r.tier === this.benchTierFilter;
@@ -421,7 +470,7 @@ export class BalanceTools {
           </select>
         </label>
         <label class="wb-check"><input type="checkbox" data-bt-input="benchCompareBaseline" ${this.benchCompareBaseline ? "checked" : ""} ${running ? "disabled" : ""}>对比基线评分差值</label>
-        <button class="primary" data-bt-action="run-benchmark" ${running ? "disabled" : ""}>运行 41 物种横评（约 8 秒）</button>
+        <button class="primary" data-bt-action="run-benchmark" ${running ? "disabled" : ""}>运行 41 物种分职责边际横评</button>
         <button data-bt-action="cancel-worker" ${!running ? "disabled" : ""}>取消</button>
         ${res ? `<button data-bt-action="export-benchmark">导出横评 JSON</button>` : ""}
       </div>
@@ -437,17 +486,17 @@ export class BalanceTools {
           )
           .join("")}
       </div>
-      <p class="wb-help">每只怪兽在同级同阶下依次完成：4 场全定位 1v1 基准对抗（坦/近/远/奶）+ 1 场 5v5 标准团战贡献测试；同品级（普通/精英/传说）评分偏离中位数 ≥1.28× 标「偏强」，≤0.72× 标「偏弱」。</p>
+      <p class="wb-help">每只怪兽代入同品阶标准 5 人阵的对应职责位，在对称 AI 下与同阶标准阵、纯菜刀阵进行主客双边 5v5 对抗；仅在【同品阶 × 同职责桶（坦/辅/近/远）】内对比中位数，坦克与辅助按整队胜率、存活、余血与队友增幅评定，偏离 ≥1.25× 标「偏强」，≤0.78× 标「偏弱」。</p>
     </div>
 
     ${
       res
         ? `<div class="bt-box">
             <div class="bt-row-between">
-              <h3>横评结果（Lv.${res.report.level} · ${res.report.rank}阶 · 发现 ${anomalies.length} 只偏离均值怪兽）</h3>
+              <h3>分职责边际横评（Lv.${res.report.level} · ${res.report.rank}阶 · 发现 ${anomalies.length} 只偏离均值怪兽）</h3>
               <div class="bt-filter-row">
                 ${[
-                  ["all", "全部"],
+                  ["all", "全部品阶"],
                   ["anomaly", `仅异常 (${anomalies.length})`],
                   ["传说", "传说"],
                   ["精英", "精英"],
@@ -458,14 +507,28 @@ export class BalanceTools {
                       `<button data-bt-action="bench-tier" data-id="${k}" class="${this.benchTierFilter === k ? "active" : ""}">${l}</button>`,
                   )
                   .join("")}
+                ${[
+                  ["all", "全部职责"],
+                  ["tank", "前排坦克"],
+                  ["support", "辅助控场"],
+                  ["melee", "近战输出"],
+                  ["ranged", "远程输出"],
+                ]
+                  .map(
+                    ([k, l]) =>
+                      `<button data-bt-action="bench-role" data-id="${k}" class="${this.benchRoleFilter === k ? "active" : ""}">${l}</button>`,
+                  )
+                  .join("")}
                 <select data-bt-input="benchSort" aria-label="排序维度">
                   ${[
                     ["powerScore", "按综合评分↓"],
-                    ["tierRatio", "按同品级倍率↓"],
-                    ["duelWinRate", "按1v1胜率↓"],
-                    ["teamDps", "按团战DPS↓"],
-                    ["teamHps", "按团战HPS↓"],
+                    ["teamWinRate", "按整队胜率↓"],
+                    ["teamHpPct", "按整队余血↓"],
+                    ["tierRatio", "按同桶倍率↓"],
+                    ["teamDps", "按个人DPS↓"],
+                    ["teamHps", "按治疗HPS↓"],
                     ["teamShieldPs", "按护盾/秒↓"],
+                    ["teamDodges", "按闪避/无敌躲↓"],
                     ["teamControls", "按控制次数↓"],
                   ]
                     .map(
@@ -478,7 +541,7 @@ export class BalanceTools {
             </div>
             <div class="bt-table-wrap bt-floor-scroll">
               <table class="bt-table">
-                <thead><tr><th>#</th><th>怪兽</th><th>品级 / 定位</th><th>综合评分${res.baselineReport ? " (Δ)" : ""}</th><th>同品级倍率</th><th>判定</th><th>1v1胜率</th><th>团战DPS</th><th>团战HPS</th><th>护盾/秒</th><th>控制次</th><th>属性 HP/攻/法</th></tr></thead>
+                <thead><tr><th>#</th><th>怪兽</th><th>品阶 · 职责桶</th><th>边际评分${res.baselineReport ? " (Δ)" : ""}</th><th>同桶倍率</th><th>判定</th><th>整队胜率</th><th>整队余血 / 存活</th><th>个人DPS</th><th>护盾 / 治疗</th><th>躲技能 / 控</th><th>均TTK</th></tr></thead>
                 <tbody>
                   ${filtered
                     .map((r, i) => {
@@ -490,15 +553,176 @@ export class BalanceTools {
                           : "";
                       const pillClass =
                         r.verdict === "偏强" ? "err" : r.verdict === "偏弱" ? "warn" : "ok";
-                      return `<tr><td>${i + 1}</td><th><button class="bt-link" data-bt-action="jump-char" data-id="${esc(r.id)}">${esc(r.name)}</button></th><td>${esc(r.tier)} · ${esc(r.role)}</td><td><b>${r.powerScore}</b>${deltaStr}</td><td>${r.tierRatio}× <small>(中位${r.tierMedianScore})</small></td><td><span class="bt-pill ${pillClass}">${r.verdict}</span></td><td>${r.duelWins}/${r.duelTotal} (${Math.round(r.duelWinRate * 100)}%)</td><td>${r.teamDps}</td><td>${r.teamHps}</td><td>${r.teamShieldPs}</td><td>${r.teamControls}</td><td>${r.maxHp}/${r.attack}/${r.magic}</td></tr>`;
+                      return `<tr><td>${i + 1}</td><th><button class="bt-link" data-bt-action="jump-char" data-id="${esc(r.id)}">${esc(r.name)}</button></th><td>${esc(r.tier)} · ${BUCKET_LABELS[r.roleBucket]}</td><td><b>${r.powerScore}</b>${deltaStr}</td><td>${r.tierRatio}× <small>(中位${r.tierMedianScore})</small></td><td><span class="bt-pill ${pillClass}">${r.verdict}</span></td><td><b>${Math.round(r.teamWinRate * 100)}%</b> <small>(${r.duelWins}/${r.duelTotal})</small></td><td>${r.teamHpPct}% / ${r.teamAlive}人</td><td>${r.teamDps}</td><td>${r.teamShieldPs} / ${r.teamHps}</td><td>${r.teamDodges} / ${r.teamControls}</td><td>${r.avgSeconds}s</td></tr>`;
                     })
                     .join("")}
                 </tbody>
               </table>
             </div>
           </div>`
-        : `<div class="bt-empty">选择等级与阶数档位后点击「运行 41 物种横评」，快速揪出同品级下的超模怪或下水道怪。</div>`
+        : `<div class="bt-empty">选择等级与阶数档位后点击「运行 41 物种分职责边际横评」，在同品阶同职责下精准识别偏强/偏弱怪兽。</div>`
     }`;
+  }
+
+  private renderMetaTab(draft: Config, running: boolean): string {
+    const mRes = this.metaResult;
+    const cRes = this.customResult;
+    const poolKeys: MetaPoolKey[] = ["normal", "elite", "legendary", "mixed_ne", "mixed_all"];
+    const rosterOptions = [
+      { id: "hero", label: "主角 (hero · 人类)" },
+      { id: "princess", label: "公主 (princess · 人类)" },
+      ...draft.Species.map((s) => ({
+        id: s.Id,
+        label: `${s.Name} (${draft.Rules.Species[s.Id]?.Tier ?? "普通"} · ${draft.Rules.Profiles[s.Id]?.Role ?? "melee"})`,
+      })),
+    ];
+
+    const renderTeamOptions = (selected: string) =>
+      rosterOptions
+        .map(
+          (o) =>
+            `<option value="${esc(o.id)}" ${o.id === selected ? "selected" : ""}>${esc(o.label)}</option>`,
+        )
+        .join("");
+
+    const matrixHtml = mRes
+      ? `<div class="bt-box">
+          <div class="bt-row-between">
+            <h3>${esc(mRes.title)} · 圆桌胜率矩阵（Lv.${mRes.level} · ${mRes.rank}阶 · 每对阵 ${mRes.seeds.length * 2} 局主客双边）</h3>
+            <div class="bt-filter-row">
+              <span class="bt-pill ${mRes.verdicts.cleaverControlled ? "ok" : "err"}">${mRes.verdicts.cleaverControlled ? "✓ 菜刀受控" : "✗ 菜刀偏强"} (最高 ${Math.round(mRes.cleaverMaxWinRate * 100)}%)</span>
+              <span class="bt-pill ${mRes.verdicts.noDominantRational ? "ok" : "warn"}">${mRes.verdicts.noDominantRational ? "✓ 无唯一霸主" : "! 存在通吃阵"} (最高均胜 ${Math.round(mRes.rationalMaxAvgWinRate * 100)}%)</span>
+              <span class="bt-pill ${mRes.verdicts.ttkHealthy ? "ok" : "warn"}">均 TTK ${mRes.avgTtk}s</span>
+              <button data-bt-action="export-meta">导出矩阵 JSON</button>
+            </div>
+          </div>
+          <div class="bt-table-wrap">
+            <table class="bt-table bt-matrix-table">
+              <thead><tr><th>行队 vs 列队</th>${mRes.squads.map((s) => `<th>${esc(s.label)}</th>`).join("")}<th>打菜刀</th><th>合理内均胜</th><th>均TTK</th></tr></thead>
+              <tbody>
+                ${mRes.squads
+                  .map(
+                    (rowSq, i) => `<tr>
+                      <th>${esc(rowSq.label)}<br><small class="bt-muted">${esc(rowSq.members.join(", "))}</small></th>
+                      ${mRes.matrix[i]!
+                        .map((cell, j) => {
+                          if (i === j) return `<td class="bt-mat-diag">—</td>`;
+                          const pct = Math.round(cell.winRate * 100);
+                          const cls =
+                            pct >= 62 ? "bt-mat-win" : pct <= 38 ? "bt-mat-loss" : "bt-mat-even";
+                          return `<td class="${cls}"><b>${pct}%</b><br><small>${cell.aWins}/${cell.totalGames} · ${cell.avgSeconds}s</small></td>`;
+                        })
+                        .join("")}
+                      <td><b>${rowSq.vsCleaverWinRate === null ? "—" : `${Math.round(rowSq.vsCleaverWinRate * 100)}%`}</b></td>
+                      <td>${Math.round(rowSq.vsRationalWinRate * 100)}%</td>
+                      <td>${rowSq.avgSeconds}s</td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`
+      : "";
+
+    const customHtml = cRes
+      ? `<div class="bt-box">
+          <div class="bt-row-between">
+            <h3>对称对抗结果（Lv.${cRes.level} · ${cRes.rank}阶 · 共 ${cRes.totalGames} 局主客双边）</h3>
+            <div class="bt-filter-row">
+              <span class="bt-pill ${cRes.aWinRate >= 0.6 ? "ok" : cRes.aWinRate <= 0.4 ? "err" : "neutral"}">A 队双边综合胜率 ${Math.round(cRes.aWinRate * 100)}% (${cRes.aWins}/${cRes.totalGames})</span>
+              <span class="bt-pill neutral">主场(左) ${cRes.homeWins}/${cRes.seeds.length} · 客场(右) ${cRes.awayWins}/${cRes.seeds.length}</span>
+              <span class="bt-pill neutral">均耗时 ${cRes.avgSeconds}s</span>
+            </div>
+          </div>
+          <div class="bt-two-col">
+            <div>
+              <h4>A 队明细（均余血 ${cRes.aAvgHpPct}% · 均存活 ${cRes.aAvgAlive}/${cRes.teamA.length}）</h4>
+              <div class="bt-table-wrap">
+                <table class="bt-table">
+                  <thead><tr><th>成员</th><th>伤害</th><th>治疗</th><th>护盾</th><th>闪避/无敌</th><th>控制</th><th>存活率</th></tr></thead>
+                  <tbody>${cRes.aUnits.map((u) => `<tr><th>${esc(u.name)}</th><td>${u.damage}</td><td>${u.healing}</td><td>${u.absorbed}</td><td>${u.dodges}</td><td>${u.controls}</td><td>${Math.round(u.surviveRate * 100)}%</td></tr>`).join("")}</tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h4>B 队明细（均余血 ${cRes.bAvgHpPct}% · 均存活 ${cRes.bAvgAlive}/${cRes.teamB.length}）</h4>
+              <div class="bt-table-wrap">
+                <table class="bt-table">
+                  <thead><tr><th>成员</th><th>伤害</th><th>治疗</th><th>护盾</th><th>闪避/无敌</th><th>控制</th><th>存活率</th></tr></thead>
+                  <tbody>${cRes.bUnits.map((u) => `<tr><th>${esc(u.name)}</th><td>${u.damage}</td><td>${u.healing}</td><td>${u.absorbed}</td><td>${u.dodges}</td><td>${u.controls}</td><td>${Math.round(u.surviveRate * 100)}%</td></tr>`).join("")}</tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>`
+      : "";
+
+    return `<div class="bt-box">
+      <h3>① 品阶流派圆桌对抗矩阵（主客双边对称 AI）</h3>
+      <div class="bt-scale-presets">
+        ${poolKeys
+          .map(
+            (k) =>
+              `<button data-bt-action="meta-pool" data-id="${k}" ${running ? "disabled" : ""} class="${this.metaPool === k ? "active" : ""}">${esc(PRESET_META_POOLS[k].title)}</button>`,
+          )
+          .join("")}
+      </div>
+      <div class="bt-scale-form">
+        <label class="wb-field"><span>等级</span><input type="number" data-bt-input="metaLevel" min="1" max="50" value="${this.metaLevel}" ${running ? "disabled" : ""}></label>
+        <label class="wb-field"><span>阶数</span><select data-bt-input="metaRank" ${running ? "disabled" : ""}>${[1, 2, 3, 4, 5].map((r) => `<option value="${r}" ${this.metaRank === r ? "selected" : ""}>${r} 阶</option>`).join("")}</select></label>
+        <label class="wb-field"><span>种子数(×2主客)</span><select data-bt-input="metaSeeds" ${running ? "disabled" : ""}>${[2, 3, 5, 8].map((n) => `<option value="${n}" ${this.metaSeeds === n ? "selected" : ""}>${n} 种子 (${n * 2} 局)</option>`).join("")}</select></label>
+        <button data-bt-action="meta-preset" data-id="10:2" ${running ? "disabled" : ""}>Lv.10 R2</button>
+        <button data-bt-action="meta-preset" data-id="18:3" ${running ? "disabled" : ""}>Lv.18 R3</button>
+        <button data-bt-action="meta-preset" data-id="25:5" ${running ? "disabled" : ""}>Lv.25 R5</button>
+        <button class="primary" data-bt-action="run-meta" ${running ? "disabled" : ""}>运行流派圆桌矩阵</button>
+        <button data-bt-action="cancel-worker" ${!running ? "disabled" : ""}>取消</button>
+      </div>
+    </div>
+    ${matrixHtml}
+
+    <div class="bt-box">
+      <div class="bt-row-between">
+        <h3>② 自定义两支 5 人队 · 主客双边对称对抗</h3>
+        <div class="bt-filter-row">
+          <button data-bt-action="custom-load" data-id="normal" ${running ? "disabled" : ""}>载入普通(均衡 vs 菜刀)</button>
+          <button data-bt-action="custom-load" data-id="elite" ${running ? "disabled" : ""}>载入精英(切后 vs 冰毒控)</button>
+          <button data-bt-action="custom-load" data-id="mixed" ${running ? "disabled" : ""}>载入混编(法老萨满 vs 5传说菜刀)</button>
+          <button data-bt-action="custom-swap" ${running ? "disabled" : ""}>⇄ 互换 A/B</button>
+        </div>
+      </div>
+      <div class="bt-two-col">
+        <div>
+          <h4>A 队（5 名角色）</h4>
+          <div class="bt-custom-slots">
+            ${this.customTeamA
+              .map(
+                (id, idx) =>
+                  `<select data-bt-team="A:${idx}" aria-label="A队位置${idx + 1}" ${running ? "disabled" : ""}>${renderTeamOptions(id)}</select>`,
+              )
+              .join("")}
+          </div>
+        </div>
+        <div>
+          <h4>B 队（5 名角色）</h4>
+          <div class="bt-custom-slots">
+            ${this.customTeamB
+              .map(
+                (id, idx) =>
+                  `<select data-bt-team="B:${idx}" aria-label="B队位置${idx + 1}" ${running ? "disabled" : ""}>${renderTeamOptions(id)}</select>`,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+      <div class="bt-scale-form" style="margin-top:10px">
+        <label class="wb-field"><span>等级</span><input type="number" data-bt-input="customLevel" min="1" max="50" value="${this.customLevel}" ${running ? "disabled" : ""}></label>
+        <label class="wb-field"><span>阶数</span><select data-bt-input="customRank" ${running ? "disabled" : ""}>${[1, 2, 3, 4, 5].map((r) => `<option value="${r}" ${this.customRank === r ? "selected" : ""}>${r} 阶</option>`).join("")}</select></label>
+        <label class="wb-field"><span>种子数(×2主客)</span><select data-bt-input="customSeeds" ${running ? "disabled" : ""}>${[3, 5, 10].map((n) => `<option value="${n}" ${this.customSeeds === n ? "selected" : ""}>${n} 种子 (${n * 2} 局)</option>`).join("")}</select></label>
+        <button class="primary" data-bt-action="run-custom" ${running ? "disabled" : ""}>运行主客双边对称 5v5</button>
+      </div>
+    </div>
+    ${customHtml}`;
   }
 
   // ============================================================
@@ -596,6 +820,22 @@ export class BalanceTools {
         this.benchSort = el.value as BenchSort;
         this.changed();
       }
+      if (key === "metaLevel") this.metaLevel = Math.max(1, Math.min(50, Number(el.value) || 25));
+      if (key === "metaRank") this.metaRank = Math.max(1, Math.min(5, Number(el.value) || 5));
+      if (key === "metaSeeds") this.metaSeeds = Math.max(1, Math.min(10, Number(el.value) || 5));
+      if (key === "customLevel") this.customLevel = Math.max(1, Math.min(50, Number(el.value) || 25));
+      if (key === "customRank") this.customRank = Math.max(1, Math.min(5, Number(el.value) || 5));
+      if (key === "customSeeds") this.customSeeds = Math.max(1, Math.min(10, Number(el.value) || 5));
+      return;
+    }
+    if (el.dataset.btTeam) {
+      const [side, idxStr] = el.dataset.btTeam.split(":");
+      const idx = Number(idxStr);
+      if (side === "A" && idx >= 0 && idx < this.customTeamA.length) {
+        this.customTeamA[idx] = el.value;
+      } else if (side === "B" && idx >= 0 && idx < this.customTeamB.length) {
+        this.customTeamB[idx] = el.value;
+      }
       return;
     }
     if (el.dataset.btArch && el instanceof HTMLInputElement) {
@@ -689,9 +929,59 @@ export class BalanceTools {
       this.download(inspectTrialEconomy(draft), "tower100-overview-economy.json");
       return;
     }
-    if (action === "subtab" && (id === "campaign" || id === "benchmark")) {
+    if (action === "subtab" && (id === "campaign" || id === "benchmark" || id === "meta")) {
       this.subTab = id;
       this.changed();
+      return;
+    }
+    if (action === "bench-role" && id) {
+      this.benchRoleFilter = id as typeof this.benchRoleFilter;
+      this.changed();
+      return;
+    }
+    if (action === "meta-pool" && id && Object.hasOwn(PRESET_META_POOLS, id)) {
+      this.metaPool = id as MetaPoolKey;
+      this.changed();
+      return;
+    }
+    if (action === "meta-preset" && id) {
+      const [lv, rk] = id.split(":").map(Number);
+      this.metaLevel = lv || 25;
+      this.metaRank = rk || 5;
+      this.changed();
+      return;
+    }
+    if (action === "run-meta") {
+      this.startMetaMatrixWorker(draft);
+      return;
+    }
+    if (action === "export-meta" && this.metaResult) {
+      this.download(this.metaResult, `tower100-meta-${this.metaPool}-lv${this.metaLevel}-r${this.metaRank}.json`);
+      return;
+    }
+    if (action === "custom-load" && id) {
+      if (id === "normal") {
+        this.customTeamA = [...PRESET_META_POOLS.normal.squads[0]!.members];
+        this.customTeamB = [...PRESET_META_POOLS.normal.squads[4]!.members];
+      } else if (id === "elite") {
+        this.customTeamA = [...PRESET_META_POOLS.elite.squads[2]!.members];
+        this.customTeamB = [...PRESET_META_POOLS.elite.squads[1]!.members];
+      } else {
+        this.customTeamA = [...PRESET_META_POOLS.mixed_all.squads[0]!.members];
+        this.customTeamB = [...PRESET_META_POOLS.mixed_all.squads[4]!.members];
+      }
+      this.changed();
+      return;
+    }
+    if (action === "custom-swap") {
+      const tmp = this.customTeamA;
+      this.customTeamA = this.customTeamB;
+      this.customTeamB = tmp;
+      this.changed();
+      return;
+    }
+    if (action === "run-custom") {
+      this.startCustomMatchupWorker(draft);
       return;
     }
     if (action === "cancel-worker") {
@@ -895,6 +1185,108 @@ export class BalanceTools {
       level: this.benchLevel,
       rank: this.benchRank,
       seed: 2463534242,
+    });
+    this.changed();
+  }
+
+  private startMetaMatrixWorker(draft: Config) {
+    if (this.worker) return;
+    let checkedDraft: Config;
+    try {
+      checkedDraft = validateConfig(draft, { allowUnknownEnemySpecies: true });
+    } catch (e) {
+      this.notify(e instanceof Error ? `草稿校验未通过：${e.message}` : "草稿校验未通过");
+      return;
+    }
+    const worker = new Worker(new URL("./audit-worker.ts", import.meta.url), { type: "module" });
+    this.worker = worker;
+    const n = PRESET_META_POOLS[this.metaPool].squads.length;
+    this.progress = { done: 0, total: (n * (n - 1)) / 2, label: "正在运行流派圆桌对抗矩阵…" };
+    worker.onmessage = (ev: MessageEvent) => {
+      if (ev.data.type === "progress") {
+        this.progress = { done: ev.data.done, total: ev.data.total, label: ev.data.label };
+        this.changed();
+        return;
+      }
+      if (ev.data.type === "meta-complete") {
+        this.metaResult = ev.data.report;
+        worker.terminate();
+        this.worker = null;
+        this.notify("品阶流派圆桌矩阵已完成");
+        this.changed();
+        return;
+      }
+      if (ev.data.type === "error") {
+        worker.terminate();
+        this.worker = null;
+        this.notify(`矩阵运行失败：${ev.data.message}`);
+        this.changed();
+      }
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      this.worker = null;
+      this.notify("后台矩阵 Worker 异常终止");
+      this.changed();
+    };
+    worker.postMessage({
+      kind: "meta-matrix",
+      config: clone(checkedDraft),
+      pool: this.metaPool,
+      level: this.metaLevel,
+      rank: this.metaRank,
+      seedCount: this.metaSeeds,
+    });
+    this.changed();
+  }
+
+  private startCustomMatchupWorker(draft: Config) {
+    if (this.worker) return;
+    let checkedDraft: Config;
+    try {
+      checkedDraft = validateConfig(draft, { allowUnknownEnemySpecies: true });
+    } catch (e) {
+      this.notify(e instanceof Error ? `草稿校验未通过：${e.message}` : "草稿校验未通过");
+      return;
+    }
+    const worker = new Worker(new URL("./audit-worker.ts", import.meta.url), { type: "module" });
+    this.worker = worker;
+    this.progress = { done: 0, total: 1, label: "正在运行自定义 5v5 对称对抗…" };
+    worker.onmessage = (ev: MessageEvent) => {
+      if (ev.data.type === "progress") {
+        this.progress = { done: ev.data.done, total: ev.data.total, label: ev.data.label };
+        this.changed();
+        return;
+      }
+      if (ev.data.type === "custom-complete") {
+        this.customResult = ev.data.report;
+        worker.terminate();
+        this.worker = null;
+        this.notify("自定义 5v5 主客双边对抗已完成");
+        this.changed();
+        return;
+      }
+      if (ev.data.type === "error") {
+        worker.terminate();
+        this.worker = null;
+        this.notify(`自定义对抗失败：${ev.data.message}`);
+        this.changed();
+      }
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      this.worker = null;
+      this.notify("后台 5v5 Worker 异常终止");
+      this.changed();
+    };
+    worker.postMessage({
+      kind: "custom-matchup",
+      config: clone(checkedDraft),
+      teamA: [...this.customTeamA],
+      teamB: [...this.customTeamB],
+      level: this.customLevel,
+      rank: this.customRank,
+      seedCount: this.customSeeds,
     });
     this.changed();
   }

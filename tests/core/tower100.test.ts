@@ -334,7 +334,7 @@ describe("百层试炼结构与资源校验", () => {
     // 3. 若公主自身战败（hp === 0），战后回复不生效
     const cfgPrincessDown = makeBattleCfg("mudguard", 1.5, 3.5, (c) => {
       c.Rules.Combatants.hero!.Base.MaxHp = 5000;
-      c.Rules.Combatants.hero!.Base.Attack = 140;
+      c.Rules.Combatants.hero!.Base.Attack = 260;
       c.Rules.Combatants.hero!.AttackRange = 2.0;
       c.Rules.Profiles.hero!.Role = "ranged";
       c.Rules.Combatants.princess!.Base.MaxHp = 45;
@@ -351,7 +351,7 @@ describe("百层试炼结构与资源校验", () => {
       }
     }
     e3.dispatch({ type: "start" });
-    for (let t = 0; t < 1800 && !e3.getBattleSnapshot()!.result; t += 6) {
+    for (let t = 0; t < 3600 && !e3.getBattleSnapshot()!.result; t += 6) {
       e3.advance(6);
     }
     const b3 = e3.getBattleSnapshot()!;

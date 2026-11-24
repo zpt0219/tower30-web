@@ -537,7 +537,20 @@ export class TowerEngine {
         if (u.action?.kind === "ultimate") return "已经在释放大招";
         if (!this.available(u, u.profile.Ultimate)) return "当前没有合适目标";
         this.cancel(u);
-        this.startAction(u, "ultimate", u.profile.Ultimate, this.target(u));
+        const bypassTaunt =
+          u.profile.Ultimate === "night_finale" ||
+          u.profile.Ultimate === "serpent_tempest";
+        const forcedTaunt =
+          u.taunt > 0 && !bypassTaunt
+            ? this.foes(u).find((f) => f.id === u.taunter)
+            : undefined;
+        const ultTarget =
+          forcedTaunt ??
+          (V2_SKILL_IDS.has(u.profile.Ultimate)
+            ? v2SelectTarget(u, u.profile.Ultimate, this.foes(u))
+            : undefined) ??
+          this.target(u);
+        this.startAction(u, "ultimate", u.profile.Ultimate, ultTarget);
         return "";
       }
       case "reinforce":
@@ -848,7 +861,8 @@ export class TowerEngine {
       hitStun: 0,
       hitGuard: 0,
       blockedFor: 0,
-      basicCount: 0,
+      basicCount:
+        profile.Role === "tank" && profile.AutoSkills?.length ? 1 : 0,
       skillCursor: 0,
       resBreak: 0,
       resBreakAmount: 0,
@@ -860,6 +874,8 @@ export class TowerEngine {
       disarm: 0,
       energyLock: 0,
       stealth: 0,
+      invuln: 0,
+      superArmor: 0,
       undying: 0,
       reviveUsed: false,
       petrify: 0,
@@ -1014,11 +1030,30 @@ export class TowerEngine {
     if (kind === "auto") {
       u.special = u.profile.Cooldown;
       if (u.profile.AutoSkills?.length) u.cooldown = u.profile.Interval;
+      if (
+        u.rank >= 2 &&
+        (skill === "shadow_step" ||
+          skill === "void_wing_slash" ||
+          skill === "frog_leap_slash")
+      ) {
+        u.invuln = Math.max(u.invuln, 0.25);
+      }
     }
     if (kind === "ultimate") {
       u.energy -= 1000;
       u.ultimates++;
       u.recovery = 0;
+      // Startup Manta-dodge invulnerability frames on evasive dash/blink ultimates
+      if (
+        (skill === "night_finale" ||
+          skill === "serpent_tempest" ||
+          skill === "eternal_dragon_descent") ||
+        (u.rank >= 2 && skill === "rat_swarm_rush") ||
+        (u.rank >= 3 &&
+          (skill === "lone_wolf_hunt" || skill === "night_blood_feast"))
+      ) {
+        u.invuln = Math.max(u.invuln, 0.35);
+      }
     }
     this.emit(
       kind === "ultimate" ? "charge" : "windup",
@@ -1150,6 +1185,11 @@ export class TowerEngine {
     shacklePropagated = false,
   ): { hit: boolean; loss: number; critical: boolean } {
     if (target.hp <= 0 || target.entry > 0) return { hit: false, loss: 0, critical: false };
+    if (target.invuln > 0 && target.id !== actor.id) {
+      target.dodges++;
+      this.emit("dodge", actor.id, target.id, 0, false, actionId, projectileId);
+      return { hit: false, loss: 0, critical: false };
+    }
     const b = this.state.battle!;
     const dmgType = opts.damageType ?? rule.DamageType;
     const dodgeRate = Math.min(0.9, target.attributes.DodgeRate + (target.dodgeBuff > 0 ? target.dodgeBuffAmount : 0));
@@ -1227,8 +1267,8 @@ export class TowerEngine {
     if (target.hp === 0 && !target.reviveUsed && target.rank >= 5 && !target.summoned) {
       if (target.kind === "zombie") {
         target.reviveUsed = true;
-        this.hp(target, Math.max(1, roundAway(target.attributes.MaxHp * 0.35)));
-        target.undying = 4;
+        this.hp(target, Math.max(1, roundAway(target.attributes.MaxHp * 0.25)));
+        target.undying = 2.5;
         this.emit("revive", target.id, target.id);
       } else if (target.kind === "flame_skeleton") {
         target.reviveUsed = true;
@@ -1257,6 +1297,7 @@ export class TowerEngine {
     if (
       !reflection && !periodic && loss > 0 &&
       target.hp > 0 &&
+      target.superArmor <= 0 &&
       target.hitGuard <= 0 &&
       loss >
         target.attributes.MaxHp * (0.1 + target.attributes.Tenacity * 0.15) &&
@@ -1617,7 +1658,7 @@ export class TowerEngine {
         v.dotTick = Math.max(STEP, v.dotTick);
       },
       addStack: (v, sKind, count, power, seconds, maxStacks = 5) => {
-        if (v.hp <= 0) return;
+        if (v.hp <= 0 || (v.invuln > 0 && v.enemy !== u.enemy)) return;
         const cur = v.stacks[sKind];
         const nextCount = Math.min(maxStacks, (cur?.count ?? 0) + count);
         v.stacks[sKind] = {
@@ -1682,7 +1723,7 @@ export class TowerEngine {
         return res.loss;
       },
       control: (v, seconds, mode = "stun") => {
-        if (v.hp <= 0 || v.controlGuard > 0) return;
+        if (v.hp <= 0 || v.invuln > 0 || v.superArmor > 0 || v.controlGuard > 0) return;
         if (mode === "petrify") {
           const time = Math.max(0.2, seconds * (1 - v.attributes.Tenacity));
           v.petrify = Math.max(v.petrify, time);
@@ -1708,7 +1749,7 @@ export class TowerEngine {
         this.emit(mode === "root" ? "earth_prison" : "control", u.id, v.id);
       },
       silence: (v, seconds) => {
-        if (v.hp <= 0) return;
+        if (v.hp <= 0 || v.invuln > 0) return;
         const before = v.silence;
         v.silence = Math.max(v.silence, seconds);
         v.charge = 0;
@@ -1716,7 +1757,7 @@ export class TowerEngine {
         this.emit("silence", u.id, v.id);
       },
       taunt: (v, seconds) => {
-        if (v.hp <= 0) return;
+        if (v.hp <= 0 || v.invuln > 0 || v.superArmor > 0) return;
         const before = v.taunt;
         v.taunter = u.id;
         v.taunt = Math.max(v.taunt, seconds);
@@ -1737,6 +1778,7 @@ export class TowerEngine {
         return count;
       },
       dispelEnemy: (v) => {
+        if (v.invuln > 0) return;
         v.barrier = 0;
         v.haste = 0;
         v.shield = 0;
@@ -1764,12 +1806,13 @@ export class TowerEngine {
         this.gain(v, amount, "action");
       },
       drainEnergy: (v, amount) => {
+        if (v.invuln > 0) return 0;
         const taken = Math.min(v.energy, amount);
         v.energy -= taken;
         return taken;
       },
       pullOrPush: (v, towards, dist) => {
-        if (v.hp <= 0) return;
+        if (v.hp <= 0 || v.invuln > 0 || v.superArmor > 0) return;
         const dx = v.x - towards.x;
         const dz = v.z - towards.z;
         const len = Math.max(0.001, Math.hypot(dx, dz));
@@ -1834,6 +1877,8 @@ export class TowerEngine {
           petrify: 0,
           undying: 0,
           stealth: 0,
+          invuln: 0,
+          superArmor: 0,
           stun: 0,
           root: 0,
           silence: 0,
@@ -1874,12 +1919,14 @@ export class TowerEngine {
           case "controlGuard": v.controlGuard = Math.max(v.controlGuard, duration); break;
           case "undying": v.undying = Math.max(v.undying, duration); break;
           case "stealth": v.stealth = Math.max(v.stealth, duration); break;
+          case "invuln": v.invuln = Math.max(v.invuln, duration); break;
+          case "superArmor": v.superArmor = Math.max(v.superArmor, duration); break;
           case "transform": v.transformTime = Math.max(v.transformTime, duration); v.transformKind = tag ?? v.kind; break;
         }
         this.emit("buff", u.id, v.id);
       },
       applyDebuff: (v, dKind, duration, amount = 0) => {
-        if (v.hp <= 0) return;
+        if (v.hp <= 0 || v.invuln > 0) return;
         const ccTime = Math.max(0.5, duration * (1 - v.attributes.Tenacity * 0.5));
         switch (dKind) {
           case "slow": v.slow = Math.max(v.slow, ccTime); break;
@@ -1990,7 +2037,7 @@ export class TowerEngine {
       u.special = Math.max(0, u.special - STEP);
       u.stun = Math.max(0, u.stun - STEP);
       u.slow = Math.max(0, u.slow - STEP);
-      for (const k of ["haste","healBlock","reflectCooldown","weaken","root","physicalGuard","spellGuard","shield","armorBreak","silence","taunt","controlGuard","leech","focusTime","resBreak","vuln","blind","disarm","energyLock","stealth","undying","atkBuff","defBuff","critBuff","critDmgBuff","dodgeBuff","lifestealBuff","dmgReduction","thornsTime","damageCapTime","transformTime","shackleTime","shieldShareTime"] as const) u[k]=Math.max(0,u[k]-STEP);
+      for (const k of ["haste","healBlock","reflectCooldown","weaken","root","physicalGuard","spellGuard","shield","armorBreak","silence","taunt","controlGuard","leech","focusTime","resBreak","vuln","blind","disarm","energyLock","stealth","invuln","superArmor","undying","atkBuff","defBuff","critBuff","critDmgBuff","dodgeBuff","lifestealBuff","dmgReduction","thornsTime","damageCapTime","transformTime","shackleTime","shieldShareTime"] as const) u[k]=Math.max(0,u[k]-STEP);
       if (u.petrify > 0) {
         u.petrify = Math.max(0, u.petrify - STEP);
         if (u.petrify === 0) {
@@ -2020,7 +2067,8 @@ export class TowerEngine {
         if (st.tick === 0 && st.power > 0 && st.count > 0 && (sKey === "poison" || sKey === "burn" || sKey === "wither")) {
           const owner = b.units.find(v => v.id === st.owner);
           if (owner) {
-            this.hitDetailed(owner, u, Math.max(1, roundAway(st.power * st.count)), { ...this.config.Rules.Actions.attack!, DamageType: "magical" }, "auto", 0, 0, owner.attributes, true, 0, owner.hp / owner.attributes.MaxHp, sKey);
+            const dotOpts = sKey === "poison" || sKey === "wither" ? { ignoreDefRatio: 0.35 } : {};
+            this.hitDetailed(owner, u, Math.max(1, roundAway(st.power * st.count)), { ...this.config.Rules.Actions.attack!, DamageType: "magical" }, "auto", 0, 0, owner.attributes, true, 0, owner.hp / owner.attributes.MaxHp, sKey, false, dotOpts);
           }
           st.tick = 1;
         }
@@ -2132,7 +2180,20 @@ export class TowerEngine {
         u.energy >= 1000 &&
         this.available(u, u.profile.Ultimate)
       ) {
-        this.startAction(u, "ultimate", u.profile.Ultimate, target);
+        const bypassTaunt =
+          u.profile.Ultimate === "night_finale" ||
+          u.profile.Ultimate === "serpent_tempest";
+        const forcedTaunt =
+          u.taunt > 0 && !bypassTaunt
+            ? this.foes(u).find((f) => f.id === u.taunter)
+            : undefined;
+        const ultTarget =
+          forcedTaunt ??
+          (V2_SKILL_IDS.has(u.profile.Ultimate)
+            ? v2SelectTarget(u, u.profile.Ultimate, this.foes(u))
+            : undefined) ??
+          target;
+        this.startAction(u, "ultimate", u.profile.Ultimate, ultTarget);
         continue;
       }
       if (
@@ -2155,7 +2216,18 @@ export class TowerEngine {
           if (u.basicCount >= every && (u.silence <= 0 || v2IgnoresSilence(u, nextSkill)) && this.available(u, nextSkill)) {
             u.basicCount = 0;
             u.skillCursor = (u.skillCursor + 1) % skills.length;
-            this.startAction(u, "auto", nextSkill, v2SelectTarget(u, nextSkill, this.foes(u)) ?? target);
+            const bypassAutoTaunt =
+              nextSkill === "shadow_step" || nextSkill === "void_wing_slash";
+            const forcedTaunt =
+              u.taunt > 0 && !bypassAutoTaunt
+                ? this.foes(u).find((f) => f.id === u.taunter)
+                : undefined;
+            this.startAction(
+              u,
+              "auto",
+              nextSkill,
+              forcedTaunt ?? v2SelectTarget(u, nextSkill, this.foes(u)) ?? target,
+            );
           } else {
             this.startAction(u, "basic", "attack", target);
           }
@@ -2189,11 +2261,12 @@ export class TowerEngine {
         continue;
       }
       for (const v of b.units.filter(v=>v.enemy!==zone.enemy && v.hp>0 && v.entry<=0 && (v.x-zone.x)**2+(v.z-zone.z)**2<=zone.radius**2)) {
+        if (v.invuln > 0) continue;
         if(zone.kind==="gloom" || zone.enemyWeaken)v.weaken=Math.max(v.weaken,1.2);
         if(zone.kind==="poison_cloud")v.healBlock=Math.max(v.healBlock,1.2);
         if(zone.enemySlow)v.slow=Math.max(v.slow,1.2);
         if(zone.enemyResBreak){v.resBreak=Math.max(v.resBreak,1.2);v.resBreakAmount=Math.max(v.resBreakAmount,zone.enemyResBreak);}
-        if(zone.enemyStunTick && v.controlGuard<=0){v.stun=Math.max(v.stun,zone.enemyStunTick*(1-v.attributes.Tenacity));v.controlGuard=zone.enemyStunTick+2;}
+        if(zone.enemyStunTick && v.superArmor <= 0 && v.controlGuard<=0){v.stun=Math.max(v.stun,zone.enemyStunTick*(1-v.attributes.Tenacity));v.controlGuard=zone.enemyStunTick+2;}
         if(zone.power>0)this.hit(owner,v,zone.power,{...this.config.Rules.Actions.fire_rain!,DamageType:"magical"},"ultimate",0,0,owner.attributes,true);
       }
     }
@@ -2278,6 +2351,51 @@ export class TowerEngine {
         this.state.tick >= MAX_TICKS
       )
         break;
+      this.step();
+    }
+  }
+  /**
+   * Symmetric Arena stepping (used only by balance audits / PvP benchmarks):
+   * triggers ally ultimates at the exact same 1-tick cadence and idle condition
+   * (`!u.action && u.recovery <= 0`) as enemy ultimates, with zero snapshot cloning overhead.
+   */
+  advanceSymmetric(ticks: number) {
+    if (!Number.isInteger(ticks) || ticks < 0 || ticks > MAX_TICKS)
+      throw new Error("tick数量无效");
+    for (let i = 0; i < ticks; i++) {
+      const b = this.state.battle;
+      if (!b?.started || b.result || this.state.tick >= MAX_TICKS) break;
+      for (const u of b.units) {
+        if (
+          !u.enemy &&
+          u.hp > 0 &&
+          u.entry <= 0 &&
+          !u.action &&
+          u.recovery <= 0 &&
+          u.stun <= 0 &&
+          u.hitStun <= 0 &&
+          u.petrify <= 0 &&
+          u.silence <= 0 &&
+          u.energy >= 1000 &&
+          SUPPORTED_SKILLS.has(u.profile.Ultimate) &&
+          this.available(u, u.profile.Ultimate)
+        ) {
+          const bypassTaunt =
+            u.profile.Ultimate === "night_finale" ||
+            u.profile.Ultimate === "serpent_tempest";
+          const forcedTaunt =
+            u.taunt > 0 && !bypassTaunt
+              ? this.foes(u).find((f) => f.id === u.taunter)
+              : undefined;
+          const ultTarget =
+            forcedTaunt ??
+            (V2_SKILL_IDS.has(u.profile.Ultimate)
+              ? v2SelectTarget(u, u.profile.Ultimate, this.foes(u))
+              : undefined) ??
+            this.target(u);
+          this.startAction(u, "ultimate", u.profile.Ultimate, ultTarget);
+        }
+      }
       this.step();
     }
   }

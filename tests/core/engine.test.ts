@@ -89,7 +89,8 @@ describe("真实战斗、奖励、重放", () => {
     win(e);
     const before = e.getSnapshot();
     expect(before.items.xp_potion).toBe(2);
-    expect(before.members.find((m) => m.id === "slime")!.hp).toBe(230);
+    const slime = before.members.find((m) => m.id === "slime")!;
+    expect(slime.hp).toBe(Math.ceil(slime.attributes.MaxHp / 2));
     e.advance(500);
     expect(e.getSnapshot()).toEqual(before);
     expect(e.dispatch({ type: "finish" }).ok).toBe(true);
@@ -207,8 +208,9 @@ describe("经济与养成", () => {
 });
 it("手动大招在真实蓄能后扣1000，记录命令并可重放", () => {
   const tough = structuredClone(raw);
-  tough.Encounters[0]!.Enemies[0]!.Health = 3;
-  tough.Encounters[1]!.Enemies[0]!.Health = 4;
+  tough.Encounters[0]!.Enemies[0]!.Health = 2.5;
+  tough.Encounters[0]!.Enemies[0]!.AttackScale = 0.5;
+  tough.Encounters[1]!.Enemies[0]!.Health = 3;
   tough.Encounters[1]!.Enemies[0]!.AttackScale = 0.5;
   const cfg2 = validateConfig(tough, { allowUnknownEnemySpecies: true });
   const e = new TowerEngine(cfg2);

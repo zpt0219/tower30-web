@@ -822,14 +822,541 @@ export function summarizeMultiSeed(
 }
 
 // ============================================================
-// Item D: 41-Species Power Benchmark (Same Level / Same Rank)
+// Item D+: Symmetric 5v5 Arena, Tier Meta Matrix & Role-Aware 41-Species Marginal Benchmark
 // ============================================================
+
+export type RoleBucket = "tank" | "support" | "melee" | "ranged";
+
+const SUPPORT_SPECIES = new Set([
+  "shaman_orc",
+  "wind_bug",
+  "twin_rooster",
+  "mushroom",
+  "ice_ghost",
+  "slime",
+]);
+
+export function roleBucketOf(config: Config, id: string): RoleBucket {
+  const role = config.Rules.Profiles[id]?.Role ?? "melee";
+  if (role === "healer" || SUPPORT_SPECIES.has(id)) return "support";
+  if (role === "tank") return "tank";
+  if (role === "ranged") return "ranged";
+  return "melee";
+}
+
+export interface SymmetricUnitStat {
+  id: string;
+  name: string;
+  roleBucket: RoleBucket;
+  damage: number;
+  healing: number;
+  absorbed: number;
+  dodges: number;
+  controls: number;
+  surviveRate: number;
+}
+
+export interface SymmetricMatchupReport {
+  teamA: string[];
+  teamB: string[];
+  level: number;
+  rank: number;
+  seeds: number[];
+  homeWins: number;
+  awayWins: number;
+  aWins: number;
+  bWins: number;
+  totalGames: number;
+  aWinRate: number;
+  avgSeconds: number;
+  aAvgHpPct: number;
+  bAvgHpPct: number;
+  aAvgAlive: number;
+  bAvgAlive: number;
+  aUnits: SymmetricUnitStat[];
+  bUnits: SymmetricUnitStat[];
+}
+
+interface OneWayOutcome {
+  allyWin: boolean;
+  seconds: number;
+  allyHpPct: number;
+  enemyHpPct: number;
+  allyAlive: number;
+  enemyAlive: number;
+  allyStats: Map<string, { damage: number; healing: number; absorbed: number; dodges: number; controls: number; alive: boolean }>;
+  enemyStats: Map<string, { damage: number; healing: number; absorbed: number; dodges: number; controls: number; alive: boolean }>;
+}
+
+/**
+ * Runs one 60Hz match with 100% symmetric AI gating:
+ * Ally ultimates trigger on 1-tick cadence under the EXACT same condition as enemy ultimates
+ * (`!u.action && u.recovery <= 0 && u.silence <= 0 && u.energy >= 1000`), never cancelling in-flight auto skills.
+ */
+function runOneWaySymmetric(
+  config: Config,
+  allyIds: readonly string[],
+  enemyIds: readonly string[],
+  level: number,
+  rank: number,
+  seed: number,
+  maxTicks = 7200,
+): OneWayOutcome {
+  const cfg = clone(config);
+  const enc = cfg.Encounters.find((e) => e.Id === cfg.Floors[0]!.Encounter)!;
+  enc.Enemies = enemyIds.map((eId) => ({
+    Species: eId,
+    Count: 1,
+    Level: level,
+    Rank: rank,
+    Health: 1,
+    AttackScale: 1,
+    DefenseScale: 1,
+    Experience: 0,
+    Souls: 1,
+    Potions: 0,
+    PotionsM: 0,
+    PotionsL: 0,
+  }));
+
+  const engine = TowerEngine.createPlaytest(cfg, {
+    floor: 1,
+    seed,
+    party: [...allyIds],
+    level,
+    rank,
+    hpPercent: 100,
+    energy: 0,
+    startingGear: false,
+    skillPolicy: "supported-only",
+    autoPlay: false,
+  });
+  engine.dispatch({ type: "begin" });
+  engine.dispatch({ type: "start" });
+
+  const seenEventIds = new Set<number>();
+  const controlsByUnit = new Map<string, number>();
+
+  for (let t = 0; t < maxTicks; t += 18) {
+    engine.advanceSymmetric(18);
+    const snap = engine.getSnapshot();
+    for (const ev of snap.events) {
+      if (seenEventIds.has(ev.id)) continue;
+      seenEventIds.add(ev.id);
+      if (ev.actor && (ev.kind === "control" || ev.kind === "petrify" || ev.kind === "cancel" || ev.kind === "silence")) {
+        controlsByUnit.set(ev.actor, (controlsByUnit.get(ev.actor) ?? 0) + 1);
+      }
+    }
+    if (snap.battle?.result) break;
+  }
+
+  for (const ev of engine.getSnapshot().events) {
+    if (seenEventIds.has(ev.id)) continue;
+    seenEventIds.add(ev.id);
+    if (ev.actor && (ev.kind === "control" || ev.kind === "petrify" || ev.kind === "cancel" || ev.kind === "silence")) {
+      controlsByUnit.set(ev.actor, (controlsByUnit.get(ev.actor) ?? 0) + 1);
+    }
+  }
+
+  const fb = engine.getBattleSnapshot()!;
+  const allies = fb.units.filter((u) => !u.enemy && !u.summoned);
+  const enemies = fb.units.filter((u) => u.enemy && !u.summoned);
+
+  const allyMax = allies.reduce((s, u) => s + u.attributes.MaxHp, 0) || 1;
+  const enemyMax = enemies.reduce((s, u) => s + u.attributes.MaxHp, 0) || 1;
+  const allyHpPct = (allies.reduce((s, u) => s + Math.max(0, u.hp), 0) / allyMax) * 100;
+  const enemyHpPct = (enemies.reduce((s, u) => s + Math.max(0, u.hp), 0) / enemyMax) * 100;
+
+  const allyStats = new Map<string, { damage: number; healing: number; absorbed: number; dodges: number; controls: number; alive: boolean }>();
+  for (const u of allies) {
+    allyStats.set(u.kind, {
+      damage: u.damage,
+      healing: u.healing,
+      absorbed: u.absorbed,
+      dodges: u.dodges,
+      controls: controlsByUnit.get(u.id) ?? 0,
+      alive: u.hp > 0,
+    });
+  }
+  const enemyStats = new Map<string, { damage: number; healing: number; absorbed: number; dodges: number; controls: number; alive: boolean }>();
+  for (const u of enemies) {
+    enemyStats.set(u.kind, {
+      damage: u.damage,
+      healing: u.healing,
+      absorbed: u.absorbed,
+      dodges: u.dodges,
+      controls: controlsByUnit.get(u.id) ?? 0,
+      alive: u.hp > 0,
+    });
+  }
+
+  // Tie-break on timeout by remaining HP%
+  const allyWin = fb.result === "victory" || (!fb.result && allyHpPct > enemyHpPct);
+  return {
+    allyWin,
+    seconds: fb.seconds,
+    allyHpPct,
+    enemyHpPct,
+    allyAlive: allies.filter((u) => u.hp > 0).length,
+    enemyAlive: enemies.filter((u) => u.hp > 0).length,
+    allyStats,
+    enemyStats,
+  };
+}
+
+export function runSymmetricMatchup(
+  rawConfig: Config,
+  teamA: readonly string[],
+  teamB: readonly string[],
+  options?: {
+    level?: number;
+    rank?: number;
+    seeds?: number[];
+    seedCount?: number;
+  },
+): SymmetricMatchupReport {
+  const config = validateConfig(rawConfig, { allowUnknownEnemySpecies: true });
+  const level = options?.level ?? 25;
+  const rank = options?.rank ?? 5;
+  const seeds = options?.seeds ?? buildSeedList(options?.seedCount ?? 5);
+  const nameOf = (id: string) =>
+    id === "hero"
+      ? "主角"
+      : id === "princess"
+        ? "公主"
+        : config.Species.find((s) => s.Id === id)?.Name ?? id;
+
+  const accA = new Map<string, { damage: number; healing: number; absorbed: number; dodges: number; controls: number; alive: number }>();
+  const accB = new Map<string, { damage: number; healing: number; absorbed: number; dodges: number; controls: number; alive: number }>();
+  for (const id of teamA) accA.set(id, { damage: 0, healing: 0, absorbed: 0, dodges: 0, controls: 0, alive: 0 });
+  for (const id of teamB) accB.set(id, { damage: 0, healing: 0, absorbed: 0, dodges: 0, controls: 0, alive: 0 });
+
+  let homeWins = 0;
+  let awayWins = 0;
+  let totalSec = 0;
+  let aHpSum = 0;
+  let bHpSum = 0;
+  let aAliveSum = 0;
+  let bAliveSum = 0;
+
+  for (const seed of seeds) {
+    // Home: A as Ally vs B as Enemy
+    const home = runOneWaySymmetric(config, teamA, teamB, level, rank, seed);
+    if (home.allyWin) homeWins++;
+    totalSec += home.seconds;
+    aHpSum += home.allyHpPct;
+    bHpSum += home.enemyHpPct;
+    aAliveSum += home.allyAlive;
+    bAliveSum += home.enemyAlive;
+    for (const id of teamA) {
+      const st = home.allyStats.get(id);
+      const bucket = accA.get(id)!;
+      if (st) {
+        bucket.damage += st.damage;
+        bucket.healing += st.healing;
+        bucket.absorbed += st.absorbed;
+        bucket.dodges += st.dodges;
+        bucket.controls += st.controls;
+        if (st.alive) bucket.alive++;
+      }
+    }
+    for (const id of teamB) {
+      const st = home.enemyStats.get(id);
+      const bucket = accB.get(id)!;
+      if (st) {
+        bucket.damage += st.damage;
+        bucket.healing += st.healing;
+        bucket.absorbed += st.absorbed;
+        bucket.dodges += st.dodges;
+        bucket.controls += st.controls;
+        if (st.alive) bucket.alive++;
+      }
+    }
+
+    // Away: B as Ally vs A as Enemy
+    const away = runOneWaySymmetric(config, teamB, teamA, level, rank, seed);
+    if (!away.allyWin) awayWins++;
+    totalSec += away.seconds;
+    aHpSum += away.enemyHpPct;
+    bHpSum += away.allyHpPct;
+    aAliveSum += away.enemyAlive;
+    bAliveSum += away.allyAlive;
+    for (const id of teamA) {
+      const st = away.enemyStats.get(id);
+      const bucket = accA.get(id)!;
+      if (st) {
+        bucket.damage += st.damage;
+        bucket.healing += st.healing;
+        bucket.absorbed += st.absorbed;
+        bucket.dodges += st.dodges;
+        bucket.controls += st.controls;
+        if (st.alive) bucket.alive++;
+      }
+    }
+    for (const id of teamB) {
+      const st = away.allyStats.get(id);
+      const bucket = accB.get(id)!;
+      if (st) {
+        bucket.damage += st.damage;
+        bucket.healing += st.healing;
+        bucket.absorbed += st.absorbed;
+        bucket.dodges += st.dodges;
+        bucket.controls += st.controls;
+        if (st.alive) bucket.alive++;
+      }
+    }
+  }
+
+  const totalGames = seeds.length * 2;
+  const aWins = homeWins + awayWins;
+  const toUnitList = (ids: readonly string[], map: typeof accA): SymmetricUnitStat[] =>
+    ids.map((id) => {
+      const st = map.get(id)!;
+      return {
+        id,
+        name: nameOf(id),
+        roleBucket: roleBucketOf(config, id),
+        damage: Math.round(st.damage / totalGames),
+        healing: Math.round(st.healing / totalGames),
+        absorbed: Math.round(st.absorbed / totalGames),
+        dodges: Number((st.dodges / totalGames).toFixed(1)),
+        controls: Number((st.controls / totalGames).toFixed(1)),
+        surviveRate: Number((st.alive / totalGames).toFixed(2)),
+      };
+    });
+
+  return {
+    teamA: [...teamA],
+    teamB: [...teamB],
+    level,
+    rank,
+    seeds: [...seeds],
+    homeWins,
+    awayWins,
+    aWins,
+    bWins: totalGames - aWins,
+    totalGames,
+    aWinRate: Number((aWins / totalGames).toFixed(3)),
+    avgSeconds: Number((totalSec / totalGames).toFixed(1)),
+    aAvgHpPct: Number((aHpSum / totalGames).toFixed(1)),
+    bAvgHpPct: Number((bHpSum / totalGames).toFixed(1)),
+    aAvgAlive: Number((aAliveSum / totalGames).toFixed(2)),
+    bAvgAlive: Number((bAliveSum / totalGames).toFixed(2)),
+    aUnits: toUnitList(teamA, accA),
+    bUnits: toUnitList(teamB, accB),
+  };
+}
+
+export type MetaPoolKey = "normal" | "elite" | "legendary" | "mixed_ne" | "mixed_all";
+
+export interface MetaSquadSpec {
+  id: string;
+  label: string;
+  archetype: "balanced" | "dot" | "dive" | "control" | "cleaver";
+  members: readonly string[];
+}
+
+export const PRESET_META_POOLS: Record<MetaPoolKey, { title: string; squads: readonly MetaSquadSpec[] }> = {
+  normal: {
+    title: "普通品阶内部（19只）",
+    squads: [
+      { id: "n_tank", label: "普通·均衡护盾", archetype: "balanced", members: ["spirit_turtle", "treant", "wind_bug", "eyeball", "scorpion"] },
+      { id: "n_dot", label: "普通·毒腐消耗", archetype: "dot", members: ["mudguard", "mushroom", "green_snake", "slime", "gray_bat"] },
+      { id: "n_ctrl", label: "普通·控场光环", archetype: "control", members: ["red_crab", "man_eating_flower", "jellyfish", "twin_rooster", "wind_bug"] },
+      { id: "n_dive", label: "普通·分身切后", archetype: "dive", members: ["green_ooze", "gray_wolf", "gray_rat", "skeleton", "twin_rooster"] },
+      { id: "n_cleaver", label: "普通·纯菜刀(标杆)", archetype: "cleaver", members: ["gray_wolf", "gray_rat", "gray_bat", "eyeball", "jellyfish"] },
+    ],
+  },
+  elite: {
+    title: "精英品阶内部（15只）",
+    squads: [
+      { id: "e_tank", label: "精英·均衡阵地", archetype: "balanced", members: ["rock_beast", "shaman_orc", "sword_shield_orc", "lava_spirit", "emerald_venom_drake"] },
+      { id: "e_ctrl", label: "精英·双坦冰毒控", archetype: "control", members: ["thunder_beast", "fluffy_jumper", "ice_ghost", "shaman_orc", "emerald_venom_drake"] },
+      { id: "e_dive", label: "精英·分身破盾切后", archetype: "dive", members: ["sword_shield_frog", "sword_shield_orc", "dark_kid", "snake_demon", "shaman_orc"] },
+      { id: "e_fire", label: "精英·暴风火域阵", archetype: "dot", members: ["storm_beast", "flame_skeleton", "lava_spirit", "nether_fire", "phantom_bat"] },
+      { id: "e_cleaver", label: "精英·纯菜刀(标杆)", archetype: "cleaver", members: ["dark_kid", "lava_spirit", "flame_skeleton", "nether_fire", "phantom_bat"] },
+    ],
+  },
+  legendary: {
+    title: "传说品阶内部（7只）",
+    squads: [
+      { id: "l_guard", label: "传说·法老护阵", archetype: "balanced", members: ["pharaoh_beast", "minotaur", "medusa", "skeleton_lich_king", "nightmare_dragon"] },
+      { id: "l_fire", label: "传说·法老火魔阵", archetype: "dot", members: ["pharaoh_beast", "flame_warrior", "doomsday_satan", "skeleton_lich_king", "medusa"] },
+      { id: "l_dive", label: "传说·法老霸体切入", archetype: "dive", members: ["pharaoh_beast", "minotaur", "nightmare_dragon", "flame_warrior", "doomsday_satan"] },
+      { id: "l_cleaver", label: "传说·5输出菜刀(标杆)", archetype: "cleaver", members: ["medusa", "skeleton_lich_king", "flame_warrior", "nightmare_dragon", "doomsday_satan"] },
+    ],
+  },
+  mixed_ne: {
+    title: "普通+精英跨阶混编（34只）",
+    squads: [
+      { id: "mne_e5", label: "5精英·均衡阵", archetype: "balanced", members: ["rock_beast", "shaman_orc", "sword_shield_orc", "lava_spirit", "emerald_venom_drake"] },
+      { id: "mne_mix1", label: "3精英+2普通功能(风翅/树妖)", archetype: "control", members: ["treant", "wind_bug", "thunder_beast", "lava_spirit", "emerald_venom_drake"] },
+      { id: "mne_mix2", label: "3精英+2普通功能(双头鸡/青蛇)", archetype: "dot", members: ["fluffy_jumper", "twin_rooster", "green_snake", "shaman_orc", "dark_kid"] },
+      { id: "mne_n5", label: "5普通·均衡阵", archetype: "balanced", members: ["spirit_turtle", "treant", "wind_bug", "eyeball", "scorpion"] },
+      { id: "mne_ecleaver", label: "5精英·纯菜刀(标杆)", archetype: "cleaver", members: ["dark_kid", "lava_spirit", "flame_skeleton", "nether_fire", "phantom_bat"] },
+    ],
+  },
+  mixed_all: {
+    title: "全41物种终局混编",
+    squads: [
+      { id: "ma_guard", label: "混编·法老萨满均衡", archetype: "balanced", members: ["pharaoh_beast", "shaman_orc", "skeleton_lich_king", "nightmare_dragon", "emerald_venom_drake"] },
+      { id: "ma_dive", label: "混编·双魔抗分身切后", archetype: "dive", members: ["pharaoh_beast", "fluffy_jumper", "minotaur", "nightmare_dragon", "dark_kid"] },
+      { id: "ma_dot", label: "混编·美杜莎冰毒消耗", archetype: "dot", members: ["pharaoh_beast", "ice_ghost", "medusa", "skeleton_lich_king", "emerald_venom_drake"] },
+      { id: "ma_bruiser", label: "混编·牛头破盾强攻", archetype: "control", members: ["minotaur", "flame_warrior", "doomsday_satan", "sword_shield_orc", "shaman_orc"] },
+      { id: "ma_lcleaver", label: "5传说·纯菜刀(标杆)", archetype: "cleaver", members: ["medusa", "skeleton_lich_king", "flame_warrior", "nightmare_dragon", "doomsday_satan"] },
+    ],
+  },
+};
+
+export interface MetaMatrixCell {
+  winRate: number;
+  aWins: number;
+  totalGames: number;
+  avgSeconds: number;
+}
+
+export interface MetaSquadSummary {
+  id: string;
+  label: string;
+  archetype: MetaSquadSpec["archetype"];
+  members: readonly string[];
+  overallWinRate: number;
+  vsRationalWinRate: number;
+  vsCleaverWinRate: number | null;
+  avgSeconds: number;
+}
+
+export interface TierMetaMatrixReport {
+  pool: MetaPoolKey;
+  title: string;
+  level: number;
+  rank: number;
+  seeds: number[];
+  squads: MetaSquadSummary[];
+  matrix: MetaMatrixCell[][];
+  avgTtk: number;
+  cleaverMaxWinRate: number;
+  rationalMaxAvgWinRate: number;
+  verdicts: {
+    cleaverControlled: boolean;
+    noDominantRational: boolean;
+    ttkHealthy: boolean;
+  };
+}
+
+export function runTierMetaMatrix(
+  rawConfig: Config,
+  pool: MetaPoolKey,
+  options?: {
+    level?: number;
+    rank?: number;
+    seedCount?: number;
+    onProgress?: (done: number, total: number, label: string) => void;
+  },
+): TierMetaMatrixReport {
+  const config = validateConfig(rawConfig, { allowUnknownEnemySpecies: true });
+  const specPool = PRESET_META_POOLS[pool];
+  const level = options?.level ?? 25;
+  const rank = options?.rank ?? 5;
+  const seeds = buildSeedList(options?.seedCount ?? 5);
+  const squads = specPool.squads;
+  const n = squads.length;
+  const totalPairs = (n * (n - 1)) / 2;
+  let donePairs = 0;
+
+  const matrix: MetaMatrixCell[][] = Array.from({ length: n }, () =>
+    Array.from({ length: n }, () => ({ winRate: 0.5, aWins: 0, totalGames: 0, avgSeconds: 0 })),
+  );
+
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const a = squads[i]!;
+      const b = squads[j]!;
+      const res = runSymmetricMatchup(config, a.members, b.members, { level, rank, seeds });
+      matrix[i]![j] = {
+        winRate: res.aWinRate,
+        aWins: res.aWins,
+        totalGames: res.totalGames,
+        avgSeconds: res.avgSeconds,
+      };
+      matrix[j]![i] = {
+        winRate: Number((1 - res.aWinRate).toFixed(3)),
+        aWins: res.bWins,
+        totalGames: res.totalGames,
+        avgSeconds: res.avgSeconds,
+      };
+      donePairs++;
+      options?.onProgress?.(donePairs, totalPairs, `${a.label} vs ${b.label}`);
+    }
+  }
+
+  const cleaverIdx = squads.findIndex((s) => s.archetype === "cleaver");
+  const allPairTtks: number[] = [];
+  const summaries: MetaSquadSummary[] = squads.map((sq, i) => {
+    const others = matrix[i]!.filter((_, j) => j !== i);
+    const rationalOthers = matrix[i]!.filter((_, j) => j !== i && j !== cleaverIdx);
+    const overallWinRate = Number(mean(others.map((c) => c.winRate)).toFixed(3));
+    const vsRationalWinRate = Number(
+      mean(rationalOthers.map((c) => c.winRate)).toFixed(3),
+    );
+    const vsCleaverWinRate =
+      cleaverIdx >= 0 && cleaverIdx !== i ? matrix[i]![cleaverIdx]!.winRate : null;
+    const avgSeconds = Number(mean(others.map((c) => c.avgSeconds)).toFixed(1));
+    for (let j = i + 1; j < n; j++) allPairTtks.push(matrix[i]![j]!.avgSeconds);
+    return {
+      id: sq.id,
+      label: sq.label,
+      archetype: sq.archetype,
+      members: sq.members,
+      overallWinRate,
+      vsRationalWinRate,
+      vsCleaverWinRate,
+      avgSeconds,
+    };
+  });
+
+  const avgTtk = Number(mean(allPairTtks).toFixed(1));
+  const rationalList = summaries.filter((s) => s.archetype !== "cleaver" && s.id !== "mne_n5");
+  const cleaverMaxWinRate =
+    cleaverIdx >= 0
+      ? Number(
+          Math.max(
+            0,
+            ...rationalList.map((r) => 1 - (r.vsCleaverWinRate ?? 0.5)),
+          ).toFixed(3),
+        )
+      : 0;
+  const rationalMaxAvgWinRate = Number(
+    Math.max(0, ...rationalList.map((r) => r.vsRationalWinRate)).toFixed(3),
+  );
+  const minTtk = rank >= 5 ? 14 : rank >= 3 ? 12 : 10;
+  const maxTtk = 25;
+
+  return {
+    pool,
+    title: specPool.title,
+    level,
+    rank,
+    seeds,
+    squads: summaries,
+    matrix,
+    avgTtk,
+    cleaverMaxWinRate,
+    rationalMaxAvgWinRate,
+    verdicts: {
+      cleaverControlled: cleaverMaxWinRate <= (rank >= 3 ? 0.38 : 0.42),
+      noDominantRational: rationalMaxAvgWinRate <= 0.75,
+      ttkHealthy: avgTtk >= minTtk && avgTtk <= maxTtk,
+    },
+  };
+}
 
 export interface SpeciesBenchmarkRow {
   id: string;
   name: string;
   tier: string;
   role: string;
+  roleBucket: RoleBucket;
   level: number;
   rank: number;
   maxHp: number;
@@ -842,12 +1369,18 @@ export interface SpeciesBenchmarkRow {
   duelWinRate: number;
   duelDps: number;
   duelHps: number;
+  teamWinRate: number;
+  teamHpPct: number;
+  teamAlive: number;
+  allyDps: number;
+  avgSeconds: number;
   teamDamage: number;
   teamHealing: number;
   teamAbsorbed: number;
   teamDps: number;
   teamHps: number;
   teamShieldPs: number;
+  teamDodges: number;
   teamControls: number;
   teamWin: boolean;
   teamSurvived: boolean;
@@ -880,25 +1413,52 @@ export function runSpeciesBenchmark(
   const rank = options?.rank ?? 5;
   const seed = options?.seed ?? 2463534242;
   const configHash = new TowerEngine(config, seed).configHash;
-
-  // Choose 4 standardized role-balanced Elite duel opponents present in config
-  const preferredOpponents = [
-    "thunder_beast", // tank
-    "flame_skeleton", // melee
-    "lava_spirit", // ranged DPS
-    "shaman_orc", // ranged healer/support
-  ];
   const validSpecies = new Set(config.Species.map((s) => s.Id));
-  const duelOpponents = preferredOpponents.filter((id) => validSpecies.has(id));
-  if (duelOpponents.length < 4) {
-    for (const s of config.Species) {
-      if (duelOpponents.length >= 4) break;
-      if (!duelOpponents.includes(s.Id)) duelOpponents.push(s.Id);
-    }
-  }
 
-  // Standardized 5v5 team benchmark enemy squad (4 balanced roles at matching Lv/Rank)
-  const teamFloor = Math.min(config.Floors.length, Math.max(1, Math.round(level * 2.5)));
+  // Role-balanced tier templates for marginal slot substitution (symmetric 5v5!)
+  const tierTemplates: Record<
+    string,
+    { slots: Record<RoleBucket, string[]>; opponents: readonly (readonly string[])[] }
+  > = {
+    普通: {
+      slots: {
+        tank: ["spirit_turtle", "treant"],
+        support: ["wind_bug", "mushroom"],
+        melee: ["scorpion", "gray_wolf"],
+        ranged: ["eyeball", "green_snake"],
+      },
+      opponents: [
+        ["treant", "mushroom", "scorpion", "eyeball", "wind_bug"],
+        ["gray_wolf", "gray_rat", "gray_bat", "eyeball", "jellyfish"],
+      ],
+    },
+    精英: {
+      slots: {
+        tank: ["rock_beast", "thunder_beast"],
+        support: ["shaman_orc", "ice_ghost"],
+        melee: ["sword_shield_orc", "dark_kid"],
+        ranged: ["lava_spirit", "emerald_venom_drake"],
+      },
+      opponents: [
+        ["thunder_beast", "shaman_orc", "sword_shield_orc", "lava_spirit", "emerald_venom_drake"],
+        ["dark_kid", "lava_spirit", "flame_skeleton", "nether_fire", "phantom_bat"],
+      ],
+    },
+    传说: {
+      slots: {
+        tank: ["pharaoh_beast", "rock_beast"],
+        support: ["shaman_orc", "ice_ghost"],
+        melee: ["nightmare_dragon", "minotaur"],
+        ranged: ["skeleton_lich_king", "medusa"],
+      },
+      opponents: [
+        ["pharaoh_beast", "shaman_orc", "minotaur", "skeleton_lich_king", "nightmare_dragon"],
+        ["medusa", "skeleton_lich_king", "flame_warrior", "nightmare_dragon", "doomsday_satan"],
+      ],
+    },
+  };
+
+  const benchSeeds = [seed, seed + 1009];
   const tempRows: Omit<SpeciesBenchmarkRow, "tierMedianScore" | "tierRatio" | "verdict">[] = [];
   const total = config.Species.length;
 
@@ -907,141 +1467,111 @@ export function runSpeciesBenchmark(
     const id = sp.Id;
     const spRule = config.Rules.Species[id]!;
     const profile = config.Rules.Profiles[id]!;
+    const bucket = roleBucketOf(config, id);
     const attrs = combatantAttributes(config, id, level, [], rank);
+    const tpl = tierTemplates[spRule.Tier] ?? tierTemplates["精英"]!;
 
-    let duelWins = 0;
-    let duelDamage = 0;
-    let duelHealing = 0;
-    let duelSeconds = 0;
+    // Build a role-balanced 5-unit squad with `id` occupying its own role slot
+    const squad: string[] = [id];
+    const fillOrder: RoleBucket[] =
+      bucket === "tank"
+        ? ["support", "melee", "ranged", "ranged"]
+        : bucket === "support"
+          ? ["tank", "melee", "ranged", "melee"]
+          : bucket === "melee"
+            ? ["tank", "support", "ranged", "ranged"]
+            : ["tank", "support", "melee", "tank"];
 
-    for (let oIdx = 0; oIdx < duelOpponents.length; oIdx++) {
-      const oppId = duelOpponents[oIdx]!;
-      const duelCfg = clone(config);
-      const enc = duelCfg.Encounters.find((e) => e.Id === duelCfg.Floors[0]!.Encounter)!;
-      enc.Enemies = [
-        {
-          Species: oppId,
-          Count: 1,
-          Level: level,
-          Rank: rank,
-          Health: 1,
-          AttackScale: 1,
-          DefenseScale: 1,
-          Experience: 0,
-          Souls: 1,
-          Potions: 0,
-          PotionsM: 0,
-          PotionsL: 0,
-        },
-      ];
-      const engine = TowerEngine.createPlaytest(duelCfg, {
-        floor: 1,
-        seed: seed + oIdx * 97,
-        party: [id],
+    for (const need of fillOrder) {
+      const pick = tpl.slots[need].find((x) => validSpecies.has(x) && !squad.includes(x));
+      if (pick) squad.push(pick);
+    }
+    for (const fallback of config.Species) {
+      if (squad.length >= 5) break;
+      if (!squad.includes(fallback.Id)) squad.push(fallback.Id);
+    }
+
+    let totalWins = 0;
+    let totalGames = 0;
+    let hpPctSum = 0;
+    let aliveSum = 0;
+    let secSum = 0;
+    let selfDmg = 0;
+    let selfHeal = 0;
+    let selfAbs = 0;
+    let selfDodges = 0;
+    let selfControls = 0;
+    let selfSurvive = 0;
+    let allyDmg = 0;
+
+    for (const rawOpp of tpl.opponents) {
+      const opp = rawOpp.filter((x) => validSpecies.has(x));
+      if (opp.length === 0) continue;
+      const res = runSymmetricMatchup(config, squad, opp, {
         level,
         rank,
-        hpPercent: 100,
-        energy: 0,
-        startingGear: false,
-        skillPolicy: "supported-only",
-        autoPlay: true,
-        strategy: { ...defaultStrategy(), ultimateOrder: [id], reinforcementOrder: [] },
+        seeds: benchSeeds,
       });
-      engine.dispatch({ type: "begin" });
-      engine.dispatch({ type: "start" });
-      const strat = engine.getPlaytestSetup()!.strategy!;
-      for (let t = 0; t < 4800 && !engine.getBattleSnapshot()!.result; t += 6) {
-        applyStrategy(engine, strat);
-        engine.advance(6);
+      totalWins += res.aWins;
+      totalGames += res.totalGames;
+      hpPctSum += res.aAvgHpPct;
+      aliveSum += res.aAvgAlive;
+      secSum += res.avgSeconds;
+
+      const me = res.aUnits.find((u) => u.id === id);
+      if (me) {
+        selfDmg += me.damage;
+        selfHeal += me.healing;
+        selfAbs += me.absorbed;
+        selfDodges += me.dodges;
+        selfControls += me.controls;
+        selfSurvive += me.surviveRate;
       }
-      const b = engine.getBattleSnapshot()!;
-      const selfUnit = b.units.find((u) => !u.enemy && u.id === id);
-      if (b.result === "victory") duelWins++;
-      duelDamage += selfUnit?.damage ?? 0;
-      duelHealing += selfUnit?.healing ?? 0;
-      duelSeconds += Math.max(1, b.seconds);
+      allyDmg += res.aUnits
+        .filter((u) => u.id !== id)
+        .reduce((s, u) => s + u.damage, 0);
     }
 
-    // 5v5 standardized team benchmark (without princess stealing heals so healers/tanks show true value)
-    const teamCfg = clone(config);
-    const encTeam = teamCfg.Encounters.find((e) => e.Id === teamCfg.Floors[teamFloor - 1]!.Encounter)!;
-    encTeam.Enemies = duelOpponents.map((oppId) => ({
-      Species: oppId,
-      Count: 1,
-      Level: level,
-      Rank: rank,
-      Health: 1.8,
-      AttackScale: 1.0,
-      DefenseScale: 1.05,
-      Experience: 0,
-      Souls: 1,
-      Potions: 0,
-      PotionsM: 0,
-      PotionsL: 0,
-    }));
-    const supportPool = ["sword_shield_orc", "emerald_venom_drake", "thunder_beast", "flame_skeleton", "lava_spirit"].filter(
-      (x) => validSpecies.has(x) && x !== id,
-    );
-    const party = ["hero", id, ...supportPool.slice(0, 3)];
-    const teamEngine = TowerEngine.createPlaytest(teamCfg, {
-      floor: teamFloor,
-      seed: seed + 503,
-      party,
-      level,
-      rank,
-      hpPercent: 85,
-      energy: 0,
-      startingGear: true,
-      skillPolicy: "supported-only",
-      autoPlay: true,
-      strategy: {
-        ...defaultStrategy(),
-        ultimateOrder: [id, "hero", ...supportPool.slice(0, 3)],
-        reinforcementOrder: [],
-      },
-    });
-    teamEngine.dispatch({ type: "begin" });
-    teamEngine.dispatch({ type: "start" });
-    const seenEventIds = new Set<number>();
-    let teamControls = 0;
-    const teamStrat = teamEngine.getPlaytestSetup()!.strategy!;
-    for (let t = 0; t < 5400 && !teamEngine.getBattleSnapshot()!.result; t += 6) {
-      applyStrategy(teamEngine, teamStrat);
-      teamEngine.advance(6);
-      for (const ev of teamEngine.getSnapshot().events) {
-        if (seenEventIds.has(ev.id)) continue;
-        seenEventIds.add(ev.id);
-        if (ev.actor === id && (ev.kind === "control" || ev.kind === "cancel")) {
-          teamControls++;
-        }
-      }
-    }
-    const tb = teamEngine.getBattleSnapshot()!;
-    const unit = tb.units.find((u) => !u.enemy && u.id === id);
-    const sec = Math.max(1, tb.seconds);
-    const teamDamage = unit?.damage ?? 0;
-    const teamHealing = unit?.healing ?? 0;
-    const teamAbsorbed = unit?.absorbed ?? 0;
-    const teamDps = teamDamage / sec;
-    const teamHps = teamHealing / sec;
-    const teamShieldPs = teamAbsorbed / sec;
-    const teamTankPs = (unit?.hurtEnergy ?? 0) / sec;
-    const teamSurvived = (unit?.hp ?? 0) > 0;
-    const duelWinRate = duelOpponents.length ? duelWins / duelOpponents.length : 0;
-    const duelDps = duelDamage / Math.max(1, duelSeconds);
-    const duelHps = duelHealing / Math.max(1, duelSeconds);
+    const oppCount = Math.max(1, tpl.opponents.length);
+    const teamWinRate = totalGames ? totalWins / totalGames : 0;
+    const teamHpPct = hpPctSum / oppCount;
+    const teamAlive = aliveSum / oppCount;
+    const avgSeconds = Math.max(1, secSum / oppCount);
+    const avgDmg = selfDmg / oppCount;
+    const avgHeal = selfHeal / oppCount;
+    const avgAbs = selfAbs / oppCount;
+    const avgDodges = selfDodges / oppCount;
+    const avgControls = selfControls / oppCount;
+    const avgSurvive = selfSurvive / oppCount;
+    const teamDps = avgDmg / avgSeconds;
+    const teamHps = avgHeal / avgSeconds;
+    const teamShieldPs = avgAbs / avgSeconds;
+    const allyDps = allyDmg / oppCount / avgSeconds;
 
-    // Transparent composite power score combining 1v1 viability + 5v5 DPS/heal/shield/tank/CC
+    // Role-aware marginal team power score:
+    // Tank & Support are scored primarily on team win rate, team survival, team HP%, ally DPS amp & utility — NOT personal DPS!
     const powerScore = Number(
       (
-        duelWinRate * 40 +
-        (teamDps + duelDps * 0.5) * 0.14 +
-        (teamHps + duelHps * 0.5) * 0.16 +
-        teamShieldPs * 0.18 +
-        teamTankPs * 0.45 +
-        teamControls * 4.0 +
-        (tb.result === "victory" ? 8 : 0) +
-        (teamSurvived ? 8 : 0)
+        bucket === "tank"
+          ? teamWinRate * 58 +
+            teamHpPct * 0.35 +
+            teamAlive * 6.5 +
+            teamShieldPs * 0.12 +
+            avgControls * 2.5 +
+            avgSurvive * 6
+          : bucket === "support"
+            ? teamWinRate * 56 +
+              teamHpPct * 0.32 +
+              teamAlive * 5.5 +
+              allyDps * 0.035 +
+              teamHps * 0.15 +
+              avgControls * 2.5
+            : teamWinRate * 52 +
+              teamHpPct * 0.22 +
+              teamDps * 0.12 +
+              avgDodges * 1.5 +
+              avgControls * 2.0 +
+              avgSurvive * 5
       ).toFixed(1),
     );
 
@@ -1050,6 +1580,7 @@ export function runSpeciesBenchmark(
       name: sp.Name,
       tier: spRule.Tier,
       role: profile.Role,
+      roleBucket: bucket,
       level,
       rank,
       maxHp: attrs.MaxHp,
@@ -1057,38 +1588,54 @@ export function runSpeciesBenchmark(
       magic: attrs.Magic,
       defense: attrs.Defense,
       resistance: attrs.Resistance,
-      duelWins,
-      duelTotal: duelOpponents.length,
-      duelWinRate: Number(duelWinRate.toFixed(2)),
-      duelDps: Number(duelDps.toFixed(1)),
-      duelHps: Number(duelHps.toFixed(1)),
-      teamDamage: Math.round(teamDamage),
-      teamHealing: Math.round(teamHealing),
-      teamAbsorbed: Math.round(teamAbsorbed),
+      duelWins: totalWins,
+      duelTotal: totalGames,
+      duelWinRate: Number(teamWinRate.toFixed(2)),
+      duelDps: Number(teamDps.toFixed(1)),
+      duelHps: Number(teamHps.toFixed(1)),
+      teamWinRate: Number(teamWinRate.toFixed(3)),
+      teamHpPct: Number(teamHpPct.toFixed(1)),
+      teamAlive: Number(teamAlive.toFixed(2)),
+      allyDps: Number(allyDps.toFixed(1)),
+      avgSeconds: Number(avgSeconds.toFixed(1)),
+      teamDamage: Math.round(avgDmg),
+      teamHealing: Math.round(avgHeal),
+      teamAbsorbed: Math.round(avgAbs),
       teamDps: Number(teamDps.toFixed(1)),
       teamHps: Number(teamHps.toFixed(1)),
       teamShieldPs: Number(teamShieldPs.toFixed(1)),
-      teamControls,
-      teamWin: tb.result === "victory",
-      teamSurvived,
+      teamDodges: Number(avgDodges.toFixed(1)),
+      teamControls: Number(avgControls.toFixed(1)),
+      teamWin: teamWinRate >= 0.5,
+      teamSurvived: avgSurvive >= 0.5,
       powerScore,
     });
     options?.onProgress?.(idx + 1, total, id);
   }
 
-  // Group by Tier to detect over/under-tuned outliers relative to tier peers
+  // Group by (Tier × RoleBucket) so tanks compare to tanks, supports to supports, DPS to DPS!
+  const bucketMedians = new Map<string, number>();
   const tierMedians = new Map<string, number>();
   for (const tier of new Set(tempRows.map((r) => r.tier))) {
-    const scores = tempRows.filter((r) => r.tier === tier).map((r) => r.powerScore);
-    tierMedians.set(tier, Math.max(1, median(scores)));
+    const tScores = tempRows.filter((r) => r.tier === tier).map((r) => r.powerScore);
+    tierMedians.set(tier, Math.max(1, median(tScores)));
+    for (const bucket of ["tank", "support", "melee", "ranged"] as RoleBucket[]) {
+      const bScores = tempRows
+        .filter((r) => r.tier === tier && r.roleBucket === bucket)
+        .map((r) => r.powerScore);
+      if (bScores.length >= 2) {
+        bucketMedians.set(`${tier}|${bucket}`, Math.max(1, median(bScores)));
+      }
+    }
   }
 
   const rows: SpeciesBenchmarkRow[] = tempRows
     .map((r) => {
-      const tierMedianScore = Number((tierMedians.get(r.tier) ?? 1).toFixed(1));
+      const refMed = bucketMedians.get(`${r.tier}|${r.roleBucket}`) ?? tierMedians.get(r.tier) ?? 1;
+      const tierMedianScore = Number(refMed.toFixed(1));
       const tierRatio = Number((r.powerScore / tierMedianScore).toFixed(2));
       const verdict: SpeciesBenchmarkRow["verdict"] =
-        tierRatio >= 1.28 ? "偏强" : tierRatio <= 0.72 ? "偏弱" : "正常";
+        tierRatio >= 1.25 ? "偏强" : tierRatio <= 0.78 ? "偏弱" : "正常";
       return {
         ...r,
         tierMedianScore,
@@ -1103,7 +1650,7 @@ export function runSpeciesBenchmark(
     rank,
     seed,
     configHash,
-    duelOpponents,
+    duelOpponents: ["对称5v5标准阵", "对称5v5菜刀阵"],
     rows,
   };
 }

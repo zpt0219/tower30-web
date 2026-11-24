@@ -92,24 +92,38 @@ export function v2SelectTarget(u: Unit, skill: string, foes: Unit[]): Unit | und
   if (!foes.length) return undefined;
   const visible = foes.filter((v) => v.stealth <= 0);
   const pool = visible.length ? visible : foes;
-  if (skill === "rat_swarm_rush" || skill === "demon_edict") {
-    return [...pool].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
+  if (
+    skill === "rat_swarm_rush" ||
+    skill === "demon_edict" ||
+    skill === "night_finale" ||
+    (skill === "rat_combo_bite" && u.rank >= 3)
+  ) {
+    // Prefer ranged/support squishies or lowest HP% target
+    const squishies = pool.filter((v) => v.profile.Role !== "tank");
+    const list = squishies.length ? squishies : pool;
+    return [...list].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
   }
   if (
-    (skill === "lone_wolf_hunt" && u.rank >= 3) ||
-    skill === "hex_weakness"
+    skill === "lone_wolf_hunt" ||
+    (skill === "throat_pounce" && u.rank >= 3) ||
+    skill === "hex_weakness" ||
+    skill === "serpent_tempest"
   ) {
-    return [...pool].sort(
+    const carries = pool.filter((v) => v.profile.Role !== "tank");
+    const list = carries.length ? carries : pool;
+    return [...list].sort(
       (a, b) =>
         Math.max(b.attributes.Attack, b.attributes.Magic) -
         Math.max(a.attributes.Attack, a.attributes.Magic),
     )[0];
   }
   if (
-    (skill === "shadow_step" && u.rank >= 3) ||
-    (skill === "void_wing_slash" && u.rank >= 3)
+    skill === "shadow_step" ||
+    skill === "void_wing_slash"
   ) {
-    return [...pool].sort(
+    const backline = pool.filter((v) => v.profile.Role !== "tank");
+    const list = backline.length ? backline : pool;
+    return [...list].sort(
       (a, b) =>
         a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp ||
         Math.abs(b.x) - Math.abs(a.x),
@@ -188,6 +202,8 @@ export interface V2Context {
       | "controlGuard"
       | "undying"
       | "stealth"
+      | "invuln"
+      | "superArmor"
       | "transform",
     duration: number,
     amount: number,
@@ -215,6 +231,10 @@ const handlers: Record<string, SkillHandler> = {
   rat_combo_bite(c) {
     const t = c.target;
     if (!t) return;
+    if (c.rank >= 3) {
+      c.applyBuff(c.unit, "invuln", 0.25, 1);
+      c.blinkNear(t);
+    }
     const hits = c.rank >= 3 ? 3 : 2;
     const perHit = c.raw / hits;
     const steal = byRank(c.rank, [0.1, 0.15, 0.15, 0.2, 0.2]);
@@ -236,7 +256,13 @@ const handlers: Record<string, SkillHandler> = {
     const hits = c.rank >= 5 ? 5 : 3;
     const mult = c.rank >= 3 && t.hp < t.attributes.MaxHp * 0.5 ? 1.4 : 1;
     const perHit = (c.raw * mult) / hits;
-    if (c.rank >= 3) c.applyBuff(c.unit, "dodge", c.rank >= 4 ? 4 : 3, 0.35);
+    if (c.rank >= 2) {
+      c.applyBuff(c.unit, "invuln", c.rank >= 3 ? 0.5 : 0.35, 1);
+      c.applyBuff(c.unit, "superArmor", c.rank >= 3 ? 1.5 : 1.0, 1);
+    }
+    if (c.rank >= 3) {
+      c.applyBuff(c.unit, "dodge", c.rank >= 4 ? 4 : 3, 0.35);
+    }
     for (let i = 0; i < hits && t.hp > 0; i++) c.strike(t, perHit);
     if (c.rank >= 5 && t.hp === 0) {
       c.gainEnergy(c.unit, 600);
@@ -265,6 +291,10 @@ const handlers: Record<string, SkillHandler> = {
   night_blood_feast(c) {
     const center = c.target ?? c.foes(6)[0];
     if (!center) return;
+    if (c.rank >= 3) {
+      c.applyBuff(c.unit, "invuln", 0.45, 1);
+      c.applyBuff(c.unit, "superArmor", 1.2, 1);
+    }
     const list = c.foes(6).filter((v) => distance(v, center) <= 2.6);
     const leech = c.rank >= 5 ? 0.45 : 0.35;
     let totalHeal = 0;
@@ -288,6 +318,10 @@ const handlers: Record<string, SkillHandler> = {
   throat_pounce(c) {
     const t = c.target;
     if (!t) return;
+    if (c.rank >= 3) {
+      c.applyBuff(c.unit, "invuln", 0.25, 1);
+      c.blinkNear(t);
+    }
     const critAdd = byRank(c.rank, [0.2, 0.25, 0.25, 0.35, 0.4]);
     const forceCrit = c.roll(Math.min(1, c.source.CritRate + critAdd));
     const r = c.strike(t, c.raw, { forceCrit });
@@ -302,6 +336,8 @@ const handlers: Record<string, SkillHandler> = {
     if (!t) return;
     if (c.rank >= 3) {
       c.blinkNear(t);
+      c.applyBuff(c.unit, "invuln", 0.4, 1);
+      c.applyBuff(c.unit, "superArmor", 1.5, 1);
       c.control(t, 1.5, "stun");
       c.applyBuff(c.unit, "haste", 5, 0.35);
     }
@@ -314,13 +350,14 @@ const handlers: Record<string, SkillHandler> = {
   bone_cleave(c) {
     const t = c.target;
     if (!t) return;
-    const shred = byRank(c.rank, [0.15, 0.2, 0.2, 0.28, 0.32]);
+    const shred = byRank(c.rank, [0.15, 0.2, 0.22, 0.28, 0.34]);
     const list = c.rank >= 3 ? c.foes(2.5).slice(0, 3) : [t];
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.1, 0.12, 0.15, 0.18, 0.22]));
+    if (c.rank >= 3) c.applyBuff(c.unit, "superArmor", 1.2, 1);
     for (const v of list) {
       c.strike(v, c.raw);
       c.applyDebuff(v, "armorBreak", 4, shred);
     }
-    if (c.rank >= 3) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.12);
     if (c.rank >= 5) {
       c.applyBuff(c.unit, "atk", 5, Math.min(0.4, list.length * 0.08));
       c.applyBuff(c.unit, "controlGuard", 4, 1);
@@ -338,6 +375,7 @@ const handlers: Record<string, SkillHandler> = {
     }
     if (c.rank >= 5) {
       c.applyBuff(c.unit, "undying", 4, 1);
+      c.applyBuff(c.unit, "superArmor", 2.0, 1);
       c.applyBuff(c.unit, "haste", 4, 0.5);
       c.applyBuff(c.unit, "lifesteal", 4, 0.3);
     }
@@ -353,28 +391,38 @@ const handlers: Record<string, SkillHandler> = {
       c.strike(v, c.raw);
       c.applyDebuff(v, "slow", 3, slow);
       if (c.rank >= 3) {
-        c.applyDebuff(v, "armorBreak", 4, 0.2);
-        c.applyDebuff(v, "resBreak", 4, 0.2);
+        c.applyDebuff(v, "armorBreak", 4, 0.22);
+        c.applyDebuff(v, "resBreak", 4, 0.22);
+        if (v === t) c.control(v, 0.8, "root");
       }
     }
     if (c.rank >= 5) {
-      c.spawnZone({ x: t.x, z: t.z, remaining: 3, power: Math.round(c.stat * 0.45), radius: 2.0, kind: "acid_pool" });
+      c.spawnZone({ x: t.x, z: t.z, remaining: 3.5, power: Math.round(c.stat * 0.65), radius: 2.2, kind: "acid_pool", enemySlow: 0.35 });
     }
   },
   giant_acid_bubble(c) {
     const center = c.target ?? c.foes(7)[0];
     if (!center) return;
-    const list = c.foes(7).filter((v) => distance(v, center) <= 2.8);
+    const list = c.foes(7).filter((v) => distance(v, center) <= 3.2);
     for (const v of list) {
       c.strike(v, c.raw);
       c.applyDebuff(v, "slow", 4, 0.3);
+      c.applyDebuff(v, "resBreak", 5, c.rank >= 3 ? 0.3 : 0.2);
+      if (v.barrier > 0) v.barrier = Math.round(v.barrier * (c.rank >= 3 ? 0.25 : 0.55));
       if (c.rank >= 3) {
-        if (distance(v, center) <= 1.6) c.control(v, 1.5, "root");
-        c.applyDebuff(v, "vuln", 5, 0.2);
+        if (distance(v, center) <= 1.8) c.control(v, 1.5, "root");
+        c.applyDebuff(v, "vuln", 5, 0.24);
+        c.applyDebuff(v, "weaken", 4, 0.22);
+        c.dispelEnemy(v);
       }
       if (c.rank >= 5) {
-        c.strike(v, c.stat * 1.2);
-        c.dispelEnemy(v);
+        c.strike(v, c.stat * 1.15);
+      }
+    }
+    if (c.rank >= 3) {
+      const low = [...c.allies(10)].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
+      for (const a of new Set([c.unit, low].filter(Boolean) as Unit[])) {
+        c.addBarrier(a, a.attributes.MaxHp * 0.18);
       }
     }
   },
@@ -383,12 +431,14 @@ const handlers: Record<string, SkillHandler> = {
   gaze_ray(c) {
     const t = c.target;
     if (!t) return;
-    const ignoreMr = byRank(c.rank, [0.15, 0.22, 0.22, 0.3, 0.5]);
-    const list = c.rank >= 3 ? c.foes(8).slice(0, 4) : [t];
-    for (const v of list) {
-      const distBonus = c.rank >= 3 ? 1 + Math.min(0.3, gap(c.unit, v) * 0.05) : 1;
-      c.strike(v, c.raw * distBonus, { ignoreDefRatio: ignoreMr });
-      if (c.rank >= 5) c.applyDebuff(v, "energyLock", 2, 1);
+    const ignoreMr = byRank(c.rank, [0.15, 0.22, 0.22, 0.3, 0.42]);
+    const list = c.rank >= 3 ? [t, ...c.foes(8).filter((v) => v !== t).slice(0, 1)] : [t];
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i]!;
+      const distBonus = c.rank >= 3 ? 1 + Math.min(0.22, gap(c.unit, v) * 0.04) : 1;
+      const pierceScale = i === 0 ? 1 : 0.72;
+      c.strike(v, c.raw * distBonus * pierceScale, { ignoreDefRatio: ignoreMr });
+      if (c.rank >= 5 && i === 0) c.applyDebuff(v, "energyLock", 1.8, 1);
     }
   },
   ruin_focus(c) {
@@ -407,14 +457,14 @@ const handlers: Record<string, SkillHandler> = {
   paralysis_shock(c) {
     const t = c.target;
     if (!t) return;
-    const maxHit = c.rank >= 5 ? 5 : c.rank >= 3 ? 3 : 1;
+    const maxHit = c.rank >= 5 ? 4 : c.rank >= 3 ? 3 : 1;
     const slowAmt = byRank(c.rank, [0.15, 0.2, 0.2, 0.28, 0.32]);
     const targets = [t, ...c.foes(8).filter((v) => v !== t && distance(v, t) <= 4.2)].slice(0, maxHit);
     for (const v of targets) {
       c.strike(v, c.raw);
       c.applyDebuff(v, "slow", 3, slowAmt);
       if (c.rank >= 3 && c.roll(0.35)) c.control(v, 0.8, "stun");
-      if (c.rank >= 5) c.drainEnergy(v, 80);
+      if (c.rank >= 5) c.drainEnergy(v, 70);
     }
   },
   abyss_thundercloud(c) {
@@ -424,7 +474,7 @@ const handlers: Record<string, SkillHandler> = {
     for (const v of list) {
       c.strike(v, c.raw);
       if (c.rank >= 3) {
-        c.control(v, 1.5, "stun");
+        c.control(v, 1.4, "stun");
         c.applyDebuff(v, "vuln", 5, 0.2);
       }
     }
@@ -433,10 +483,10 @@ const handlers: Record<string, SkillHandler> = {
         x: center.x,
         z: center.z,
         remaining: 4,
-        power: Math.round(c.stat * 1.1),
+        power: Math.round(c.stat * 0.8),
         radius: 3.0,
         kind: "thundercloud",
-        enemyStunTick: 0.4,
+        enemyStunTick: 0.35,
       });
     }
   },
@@ -446,25 +496,26 @@ const handlers: Record<string, SkillHandler> = {
     const t = c.target;
     if (!t) return;
     c.strike(t, c.raw);
-    const poisonPow = Math.max(2, Math.round(c.stat * byRank(c.rank, [0.16, 0.22, 0.22, 0.29, 0.35])));
+    const poisonPow = Math.max(3, Math.round(c.stat * byRank(c.rank, [0.16, 0.2, 0.28, 0.36, 0.46])));
     const layers = c.rank >= 3 ? 2 : 1;
-    c.addStack(t, "poison", layers, poisonPow, 6, c.rank >= 5 ? 20 : 8);
-    if (c.rank >= 3) c.applyDebuff(t, "resBreak", 4, 0.2);
+    c.addStack(t, "poison", layers, poisonPow, 7, c.rank >= 5 ? 20 : 10);
+    if (c.rank >= 2) c.applyDebuff(t, "resBreak", 4, c.rank >= 4 ? 0.28 : 0.18);
     if (c.rank >= 5 && (t.stacks.poison?.count ?? 0) >= 5) {
-      c.strike(t, c.stat * 1.5);
+      c.strike(t, c.stat * 1.45, { ignoreDefRatio: 0.3 });
     }
   },
   serpent_miasma(c) {
-    const layers = c.rank >= 2 ? 3 : 2;
-    const poisonPow = Math.max(2, Math.round(c.stat * 0.22));
-    for (const v of c.foes(7)) {
+    const layers = c.rank >= 3 ? 3 : 2;
+    const poisonPow = Math.max(3, Math.round(c.stat * byRank(c.rank, [0.16, 0.2, 0.28, 0.34, 0.42])));
+    for (const v of c.foes(8)) {
       c.strike(v, c.raw);
-      c.addStack(v, "poison", layers, poisonPow, 6, 20);
+      c.addStack(v, "poison", layers, poisonPow, 7, 20);
+      c.applyDebuff(v, "healBlock", 5, 0.45);
       if (c.rank >= 3) {
-        c.applyDebuff(v, "slow", 4, 0.35);
-        c.applyDebuff(v, "weaken", 4, 0.2);
+        c.applyDebuff(v, "slow", 4, 0.32);
+        c.applyDebuff(v, "weaken", 4, 0.22);
       }
-      if (c.rank >= 5) c.detonatePoison(v, 0.95, true);
+      if (c.rank >= 5) c.detonatePoison(v, 0.8, true, 0.35);
     }
   },
 
@@ -472,25 +523,26 @@ const handlers: Record<string, SkillHandler> = {
   tailwind_flap(c) {
     if (c.target) c.strike(c.target, c.raw);
     const count = c.rank >= 3 ? 3 : 2;
-    const haste = byRank(c.rank, [0.15, 0.2, 0.2, 0.28, 0.32]);
+    const haste = byRank(c.rank, [0.15, 0.2, 0.22, 0.28, 0.32]);
     const allies = [...c.allies(10)].sort((a, b) => a.profile.Interval - b.profile.Interval).slice(0, count);
     for (const a of allies) {
       c.applyBuff(a, "haste", 4, haste);
-      if (c.rank >= 3) c.gainEnergy(a, c.rank >= 4 ? 100 : 80);
+      if (c.rank >= 3) c.gainEnergy(a, c.rank >= 4 ? 105 : 85);
       if (c.rank >= 5) {
         const foe = c.foes(10)[0];
-        if (foe) c.strike(foe, c.stat * 0.35);
+        if (foe) c.strike(foe, c.stat * 0.4);
       }
     }
   },
   gale_barrier(c) {
     const dur = c.rank >= 5 ? 8 : 5;
-    const haste = byRank(c.rank, [0.2, 0.28, 0.28, 0.36, 0.45]);
-    const dodge = byRank(c.rank, [0.15, 0.2, 0.2, 0.25, 0.3]);
+    const haste = byRank(c.rank, [0.2, 0.28, 0.3, 0.38, 0.45]);
+    const dodge = byRank(c.rank, [0.15, 0.2, 0.22, 0.26, 0.32]);
     for (const a of c.allies(12)) {
       if (c.rank >= 3) {
         c.cleanse(a);
         c.gainEnergy(a, c.rank >= 4 ? 220 : 180);
+        c.addBarrier(a, a.attributes.MaxHp * 0.14);
       }
       c.applyBuff(a, "haste", dur, haste);
       c.applyBuff(a, "dodge", dur, dodge);
@@ -540,13 +592,14 @@ const handlers: Record<string, SkillHandler> = {
     if (!t) return;
     const hits = c.rank >= 3 ? 3 : 2;
     for (let i = 0; i < hits && t.hp > 0; i++) c.strike(t, c.raw / hits);
-    const atkBoost = byRank(c.rank, [0.1, 0.14, 0.14, 0.18, 0.22]);
-    for (const a of c.allies(4.5)) {
-      c.applyBuff(a, "atk", 4, atkBoost);
-      if (c.rank >= 3) c.applyBuff(a, "crit", 4, 0.15);
+    const atkBoost = byRank(c.rank, [0.12, 0.15, 0.18, 0.21, 0.24]);
+    for (const a of c.allies(8)) {
+      c.applyBuff(a, "atk", 4.5, atkBoost);
+      c.applyBuff(a, "haste", 4, c.rank >= 3 ? 0.16 : 0.12);
+      if (c.rank >= 3) c.applyBuff(a, "crit", 4.5, 0.16);
     }
     if (c.rank >= 3) {
-      const neg = c.allies(5).find((a) => a.slow > 0 || a.weaken > 0 || a.dotTime > 0);
+      const neg = c.allies(8).find((a) => a.slow > 0 || a.weaken > 0 || a.dotTime > 0);
       if (neg) c.cleanse(neg);
     }
     if (c.rank >= 5) {
@@ -555,18 +608,19 @@ const handlers: Record<string, SkillHandler> = {
     }
   },
   dawn_war_song(c) {
-    const atk = byRank(c.rank, [0.2, 0.26, 0.26, 0.34, 0.42]);
-    const crit = byRank(c.rank, [0.15, 0.2, 0.2, 0.25, 0.3]);
-    const critDmg = c.rank >= 5 ? 0.5 : c.rank >= 4 ? 0.35 : c.rank >= 3 ? 0.25 : 0;
+    const atk = byRank(c.rank, [0.18, 0.22, 0.26, 0.3, 0.35]);
+    const crit = byRank(c.rank, [0.15, 0.18, 0.22, 0.25, 0.28]);
+    const critDmg = c.rank >= 5 ? 0.42 : c.rank >= 4 ? 0.3 : c.rank >= 3 ? 0.22 : 0;
     for (const a of c.allies(12)) {
       c.applyBuff(a, "atk", 6, atk);
+      c.applyBuff(a, "haste", 6, c.rank >= 3 ? 0.2 : 0.14);
       c.applyBuff(a, "crit", 6, crit);
       if (critDmg > 0) c.applyBuff(a, "critDmg", 6, critDmg);
       if (c.rank >= 5) c.applyBuff(a, "controlGuard", 6, 1);
     }
     if (c.rank >= 3) {
       for (const v of c.foes(5)) {
-        c.applyDebuff(v, "weaken", 4, 0.2);
+        c.applyDebuff(v, "weaken", 4, 0.18);
         if (v.action?.kind !== "ultimate") v.action = null;
       }
     }
@@ -581,11 +635,11 @@ const handlers: Record<string, SkillHandler> = {
       c.strike(v, c.raw);
       if (c.rank >= 3) c.applyDebuff(v, "weaken", 4, 0.2);
     }
-    const healPct = byRank(c.rank, [0.08, 0.11, 0.11, 0.14, 0.16]);
+    const healPct = byRank(c.rank, [0.1, 0.13, 0.14, 0.17, 0.2]);
     const healAmt = Math.round(c.unit.attributes.MaxHp * healPct);
     c.heal(c.unit, healAmt);
-    if (c.rank >= 5) {
-      const low = [...c.allies(6)].filter((a) => a !== c.unit).sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
+    if (c.rank >= 2) {
+      const low = [...c.allies(8)].filter((a) => a !== c.unit).sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
       if (low) c.heal(low, healAmt);
     }
   },
@@ -615,15 +669,16 @@ const handlers: Record<string, SkillHandler> = {
   vine_lash(c) {
     const t = c.target;
     if (!t) return;
+    const alreadyCc = t.stun > 0 || t.root > 0 || t.slow > 0;
     if (c.rank >= 3) {
       c.pullOrPush(t, c.unit, -Math.max(0, gap(c.unit, t) - 0.5));
-      c.control(t, 1.2, "root");
-      c.applyDebuff(t, "armorBreak", 4, 0.2);
-      c.applyDebuff(t, "resBreak", 4, 0.2);
-      c.applyBuff(c.unit, "def", 4, 0.2);
+      c.control(t, 1.0, "root");
+      c.applyDebuff(t, "armorBreak", 4, 0.18);
+      c.applyDebuff(t, "resBreak", 4, 0.18);
+      c.applyBuff(c.unit, "def", 4, 0.18);
     }
-    const leech = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
-    const mult = c.rank >= 5 && (t.stun > 0 || t.root > 0 || t.slow > 0) ? 2 : 1;
+    const leech = byRank(c.rank, [0.22, 0.26, 0.28, 0.32, 0.36]);
+    const mult = c.rank >= 5 && alreadyCc ? 1.35 : 1;
     c.strike(t, c.raw * mult, { lifestealOverride: leech });
   },
   wild_devour(c) {
@@ -672,9 +727,10 @@ const handlers: Record<string, SkillHandler> = {
     const list = c.rank >= 3 ? c.foes(2.8).slice(0, 3) : c.target ? [c.target] : [];
     for (const v of list) {
       c.strike(v, c.raw);
+      c.taunt(v, 2.2);
       c.applyDebuff(v, "slow", 3, c.rank >= 3 ? 0.3 : 0.2);
     }
-    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.12, 0.16, 0.16, 0.22, 0.25]));
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.1, 0.13, 0.14, 0.17, 0.2]));
     if (c.rank >= 3) c.cleanse(c.unit);
   },
   bog_regeneration(c) {
@@ -701,84 +757,95 @@ const handlers: Record<string, SkillHandler> = {
   pincer_clamp(c) {
     const t = c.target;
     if (!t) return;
-    const defBonus = c.rank >= 5 ? c.unit.attributes.Defense * 1.8 : 0;
+    const defBonus = c.rank >= 5 ? c.unit.attributes.Defense * 1.5 : 0;
     c.strike(t, c.raw + defBonus);
-    c.applyDebuff(t, "weaken", 4, byRank(c.rank, [0.18, 0.24, 0.24, 0.3, 0.32]));
-    c.applyBuff(c.unit, "def", 4, byRank(c.rank, [0.15, 0.2, 0.2, 0.25, 0.3]));
+    for (const v of c.foes(3.6)) {
+      c.taunt(v, 2.5);
+      c.applyDebuff(v, "weaken", 4, byRank(c.rank, [0.16, 0.2, 0.22, 0.26, 0.28]));
+    }
+    c.applyBuff(c.unit, "def", 4, byRank(c.rank, [0.2, 0.24, 0.26, 0.3, 0.36]));
+    c.applyBuff(c.unit, "dmgReduction", 3.5, 0.2);
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.14, 0.17, 0.2, 0.23, 0.26]));
     if (c.rank >= 3) {
       c.control(t, 1.2, "stun");
-      c.addBarrier(c.unit, c.unit.attributes.Defense * (c.rank >= 4 ? 3.2 : 2.5));
     }
-    if (c.rank >= 5) c.taunt(t, 3);
   },
   iron_shell_charge(c) {
-    for (const v of c.foes(3.2)) {
+    for (const v of c.foes(4.0)) {
       c.strike(v, c.raw);
+      c.taunt(v, 2.5);
       if (c.rank >= 3) {
         c.pullOrPush(v, c.unit, 0.6);
-        c.control(v, 1.5, "stun");
+        c.control(v, 1.4, "stun");
       }
     }
-    c.applyBuff(c.unit, "def", 6, byRank(c.rank, [0.45, 0.6, 0.6, 0.8, 0.85]));
-    if (c.rank >= 3) c.applyBuff(c.unit, "spellGuard", 6, 0.35);
-    if (c.rank >= 5) {
-      for (const a of c.allies(6).filter((x) => x.profile.Role !== "ranged" && x.profile.Role !== "healer")) {
-        c.applyBuff(a, "physGuard", 6, 0.3);
+    c.applyBuff(c.unit, "def", 6, byRank(c.rank, [0.45, 0.58, 0.6, 0.72, 0.8]));
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.2, 0.25, 0.28, 0.34, 0.4]));
+    if (c.rank >= 3) {
+      c.applyBuff(c.unit, "spellGuard", 6, 0.35);
+      for (const a of c.allies(10)) {
+        c.applyBuff(a, "physGuard", 5, 0.25);
+        c.addBarrier(a, c.unit.attributes.MaxHp * 0.12);
       }
-      c.applyBuff(c.unit, "thorns", 6, 0.5);
+    }
+    if (c.rank >= 5) {
+      c.applyBuff(c.unit, "thorns", 6, 0.45);
     }
   },
 
   // === 17. 树妖 treant ===
   root_entangle(c) {
-    const list = c.rank >= 3 ? c.foes(3.2).slice(0, 3) : c.target ? [c.target] : [];
+    const list = c.rank >= 3 ? c.foes(3.4).slice(0, 3) : c.target ? [c.target] : [];
     const rootSec = byRank(c.rank, [1.0, 1.3, 1.3, 1.6, 1.8]);
     for (const v of list) {
       c.strike(v, c.raw);
       c.control(v, rootSec, "root");
+      c.taunt(v, 2.2);
       if (c.rank >= 5) {
         const drain = Math.round(v.attributes.MaxHp * 0.04);
         c.strike(v, drain, { trueDamage: drain });
         c.heal(c.unit, drain);
       }
     }
-    const healPct = byRank(c.rank, [0.08, 0.11, 0.11, 0.14, 0.16]);
+    const healPct = byRank(c.rank, [0.12, 0.15, 0.16, 0.19, 0.22]);
     c.heal(c.unit, Math.round(c.unit.attributes.MaxHp * healPct));
-    if (c.rank >= 3) {
-      c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.12);
-      const low = [...c.allies(6)].filter((a) => a !== c.unit).sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
-      if (low) c.addBarrier(low, c.unit.attributes.MaxHp * 0.12);
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.12, 0.14, 0.16, 0.18, 0.2]));
+    if (c.rank >= 2) {
+      const low = [...c.allies(8)].filter((a) => a !== c.unit).sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
+      if (low) c.addBarrier(low, c.unit.attributes.MaxHp * 0.15);
     }
   },
   forest_aegis(c) {
-    const shieldPct = byRank(c.rank, [0.18, 0.24, 0.24, 0.3, 0.38]);
+    const shieldPct = byRank(c.rank, [0.15, 0.19, 0.21, 0.25, 0.30]);
     for (const a of c.allies(12)) {
       c.addBarrier(a, c.unit.attributes.MaxHp * shieldPct);
       a.regeneration = 5;
       a.regenTick = 1;
       a.regenOwner = c.unit.id;
-      if (c.rank >= 3) c.applyBuff(a, "def", 5, 0.25);
+      if (c.rank >= 3) c.applyBuff(a, "def", 5, 0.2);
       if (c.rank >= 5 && a !== c.unit) {
         a.shieldShareTo = c.unit.id;
         a.shieldShareTime = 5;
-        a.shieldShareRatio = 0.35;
+        a.shieldShareRatio = 0.28;
       }
     }
     if (c.rank >= 3) {
-      for (const v of c.foes(3.8)) c.control(v, 1.8, "root");
+      for (const v of c.foes(3.6)) c.control(v, 1.5, "root");
     }
   },
 
   // === 18. 土壳守卫 mudguard ===
   rock_hammer(c) {
-    for (const v of c.foes(2.8)) {
+    const reach = c.rank >= 3 ? 3.2 : 2.3;
+    for (const v of c.foes(reach)) {
       c.strike(v, c.raw);
+      c.taunt(v, 2.4);
       if (c.rank >= 3) {
         c.control(v, 1.0, "stun");
         c.applyDebuff(v, "slow", 3, 0.25);
       }
     }
-    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.14, 0.18, 0.18, 0.24, 0.28]);
+    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.12, 0.16, 0.19, 0.23, 0.26]);
     c.unit.barrier = Math.min(c.unit.attributes.MaxHp * 1.5, c.unit.barrier + shield);
     if (c.rank >= 3) c.applyBuff(c.unit, "controlGuard", 4, 1);
     if (c.rank >= 5) {
@@ -810,33 +877,32 @@ const handlers: Record<string, SkillHandler> = {
   // === 19. 灵龟 spirit_turtle ===
   aqua_breath(c) {
     if (c.target) c.strike(c.target, c.raw);
-    const shieldPct = byRank(c.rank, [0.12, 0.16, 0.16, 0.21, 0.25]);
+    const shieldPct = byRank(c.rank, [0.1, 0.13, 0.14, 0.17, 0.19]);
     const low = [...c.allies(10)].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
     for (const a of new Set([c.unit, low].filter(Boolean) as Unit[])) {
       c.addBarrier(a, c.unit.attributes.MaxHp * shieldPct);
-      if (c.rank >= 3) c.cleanse(a);
+      if (c.rank >= 3 && a === c.unit) c.cleanse(a);
       if (c.rank >= 5) {
-        c.applyBuff(a, "dmgReduction", 4, 0.25);
-        c.applyBuff(a, "controlGuard", 4, 1);
+        c.applyBuff(a, "dmgReduction", 3.5, 0.18);
       }
     }
   },
   turtle_fortress(c) {
-    const dur = c.rank >= 5 ? 4 : 5;
-    const physRed = byRank(c.rank, [0.5, 0.62, 0.62, 0.75, 0.85]);
+    const dur = c.rank >= 5 ? 4 : 4.5;
+    const physRed = byRank(c.rank, [0.42, 0.5, 0.52, 0.6, 0.65]);
     c.applyBuff(c.unit, "physGuard", dur, physRed);
     c.unit.regeneration = dur;
     c.unit.regenTick = 1;
     c.unit.regenOwner = c.unit.id;
-    for (const v of c.foes(5)) c.taunt(v, 3);
+    for (const v of c.foes(5)) c.taunt(v, 2.8);
     if (c.rank >= 3) {
-      c.applyBuff(c.unit, "spellGuard", dur, c.rank >= 5 ? 0.85 : c.rank >= 4 ? 0.55 : 0.4);
-      for (const a of c.allies(6)) c.applyBuff(a, "dmgReduction", dur, 0.35);
+      c.applyBuff(c.unit, "spellGuard", dur, c.rank >= 5 ? 0.45 : c.rank >= 4 ? 0.38 : 0.3);
+      for (const a of c.allies(6)) c.applyBuff(a, "dmgReduction", dur, 0.22);
     }
     if (c.rank >= 5) {
-      c.applyBuff(c.unit, "dmgReduction", dur, 0.85);
+      c.applyBuff(c.unit, "dmgReduction", dur, 0.38);
       c.applyBuff(c.unit, "controlGuard", dur, 1);
-      c.applyBuff(c.unit, "thorns", dur, 0.5);
+      c.applyBuff(c.unit, "thorns", dur, 0.35);
     }
   },
 
@@ -845,13 +911,18 @@ const handlers: Record<string, SkillHandler> = {
   shadow_step(c) {
     const t = c.target;
     if (!t) return;
+    if (c.rank >= 2) {
+      c.applyBuff(c.unit, "invuln", c.rank >= 3 ? 0.4 : 0.28, 1);
+      c.applyBuff(c.unit, "superArmor", c.rank >= 3 ? 1.2 : 0.9, 1);
+      c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.1);
+      c.silence(t, c.rank >= 3 ? 1.1 : 0.8);
+    }
     c.blinkNear(t);
     c.strike(t, c.raw);
     c.addStack(t, "mark", 1, Math.round(byRank(c.rank, [0.15, 0.2, 0.2, 0.28, 0.35]) * 100), 4);
-    if (c.rank >= 3) c.silence(t, 1.2);
     if (c.rank >= 5) {
-      c.applyBuff(c.unit, "stealth", 2.5, 1);
-      c.applyBuff(c.unit, "dodge", 2.5, 0.5);
+      c.applyBuff(c.unit, "stealth", 2.0, 1);
+      c.applyBuff(c.unit, "dodge", 2.0, 0.38);
     }
   },
   twin_cross_slash(c) {
@@ -859,22 +930,26 @@ const handlers: Record<string, SkillHandler> = {
     if (!t) return;
     const hits = c.rank >= 3 ? 3 : 2;
     const marked = (t.stacks.mark?.count ?? 0) > 0;
-    const mult = marked ? 1.3 : 1;
+    const mult = marked ? 1.28 : 1;
     for (let i = 0; i < hits && t.hp > 0; i++) {
       const r = c.strike(t, (c.raw * mult) / hits, {
         forceCrit: c.rank >= 5 && marked,
-        ignoreDefRatio: c.rank >= 5 && marked ? 0.45 : 0,
+        ignoreDefRatio: c.rank >= 5 && marked ? 0.38 : 0,
       });
-      if (c.rank >= 3 && r.critical) c.gainEnergy(c.unit, 80);
+      if (c.rank >= 3 && r.critical) c.gainEnergy(c.unit, 70);
     }
   },
   night_finale(c) {
     const t = c.target ?? c.foes(8)[0];
     if (!t) return;
-    if (c.rank >= 3) c.applyBuff(c.unit, "stealth", 1.5, 1);
-    const mult = c.rank >= 3 && t.hp < t.attributes.MaxHp * 0.4 ? 1.45 : 1;
+    c.blinkNear(t);
+    c.applyBuff(c.unit, "invuln", 0.55, 1);
+    c.applyBuff(c.unit, "superArmor", 1.6, 1);
+    c.applyBuff(c.unit, "lifesteal", 3.5, 0.22);
+    if (c.rank >= 3) c.applyBuff(c.unit, "stealth", 1.2, 1);
+    const mult = c.rank >= 3 && t.hp < t.attributes.MaxHp * 0.4 ? 1.38 : 1;
     for (let i = 0; i < 4 && t.hp > 0; i++) c.strike(t, (c.raw * mult) / 4);
-    if (c.rank >= 5 && t.hp === 0 && c.unit.chainUltUsed < 2) {
+    if (c.rank >= 5 && t.hp === 0 && c.unit.chainUltUsed < 1) {
       c.unit.chainUltUsed++;
       const next = c.foes(10)[0];
       if (next) c.triggerSkillNow(c.unit, "night_finale", next);
@@ -909,6 +984,8 @@ const handlers: Record<string, SkillHandler> = {
   serpent_tempest(c) {
     const center = c.target ?? c.foes(5)[0];
     if (!center) return;
+    c.applyBuff(c.unit, "invuln", 0.45, 1);
+    c.applyBuff(c.unit, "superArmor", 1.5, 1);
     for (const v of c.foes(5).filter((x) => distance(x, center) <= 3.5)) {
       c.strike(v, c.raw * 0.5, { damageType: "physical" });
       c.strike(v, c.unit.attributes.Magic * 2.1, { damageType: "magical" });
@@ -928,21 +1005,28 @@ const handlers: Record<string, SkillHandler> = {
   shield_shatter(c) {
     const t = c.target;
     if (!t) return;
-    c.strike(t, c.raw);
-    c.control(t, c.rank >= 3 ? 1.4 : 0.8, "stun");
-    c.applyDebuff(t, "armorBreak", 4, byRank(c.rank, [0.2, 0.26, 0.26, 0.34, 0.4]));
-    if (c.rank >= 3) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.16);
+    // True shield-breaker against double-tank barrier squads from R1+
+    const hadBarrier = t.barrier > 0;
+    const breakRatio = c.rank >= 3 ? 1.0 : 0.75;
+    const shattered = hadBarrier ? Math.round(t.barrier * breakRatio) : 0;
+    if (shattered > 0) t.barrier = Math.max(0, t.barrier - shattered);
+    const bonusDmg = hadBarrier ? Math.round(c.raw * 0.48 + shattered * 0.25) : 0;
+    c.strike(t, c.raw + bonusDmg, { ignoreDefRatio: c.rank >= 3 ? 0.25 : 0.12 });
+    c.control(t, c.rank >= 3 ? 1.1 : 0.7, "stun");
+    c.applyDebuff(t, "armorBreak", 4.5, byRank(c.rank, [0.22, 0.26, 0.28, 0.34, 0.4]));
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * (c.rank >= 3 ? 0.15 : 0.12));
   },
   war_axe_cleave(c) {
     const t = c.target;
     if (!t) return;
-    const list = c.rank >= 3 ? c.foes(2.8) : [t];
+    const list = c.rank >= 3 ? c.foes(3.0) : [t];
     const debuffBonus = byRank(c.rank, [0.35, 0.45, 0.45, 0.6, 0.65]);
     for (const v of list) {
-      const broken = v.armorBreak > 0 || v.stun > 0;
+      const broken = v.armorBreak > 0 || v.stun > 0 || v.barrier > 0;
+      if (c.rank >= 3 && v.barrier > 0) v.barrier = Math.round(v.barrier * 0.45);
       const exec = c.rank >= 3 ? Math.round((v.attributes.MaxHp - v.hp) * 0.12) : 0;
       c.strike(v, c.raw * (broken ? 1 + debuffBonus : 1), {
-        forceCrit: c.rank >= 5 && v.armorBreak > 0,
+        forceCrit: c.rank >= 5 && (v.armorBreak > 0 || broken),
         trueDamage: exec,
       });
     }
@@ -952,6 +1036,7 @@ const handlers: Record<string, SkillHandler> = {
     }
   },
   warlord_roar(c) {
+    c.applyBuff(c.unit, "superArmor", 2.0, 1);
     for (const v of c.foes(3.5)) {
       c.strike(v, c.raw);
       if (c.rank >= 3) c.taunt(v, 2.5);
@@ -1148,16 +1233,16 @@ const handlers: Record<string, SkillHandler> = {
     const t = c.target;
     if (!t) return;
     const list = c.rank >= 3 ? [t, ...c.foes(8).filter((v) => v !== t)].slice(0, 3) : [t];
-    const weaken = byRank(c.rank, [0.15, 0.2, 0.2, 0.26, 0.3]);
+    const weaken = byRank(c.rank, [0.14, 0.18, 0.19, 0.24, 0.26]);
     for (const v of list) {
       c.strike(v, c.raw);
-      c.addStack(v, "poison", 2, Math.max(2, Math.round(c.stat * 0.2)), 6, 20);
+      c.addStack(v, "poison", 2, Math.max(2, Math.round(c.stat * 0.16)), 6, 16);
       c.applyDebuff(v, "weaken", 4, weaken);
       if (c.rank >= 3) {
-        c.applyDebuff(v, "resBreak", 4, 0.25);
-        c.applyDebuff(v, "healBlock", 4, 0.4);
+        c.applyDebuff(v, "resBreak", 4, 0.2);
+        c.applyDebuff(v, "healBlock", 4, 0.35);
       }
-      if (c.rank >= 5) c.applyDebuff(v, "vuln", 5, Math.min(0.3, (v.stacks.poison?.count ?? 1) * 0.06));
+      if (c.rank >= 5) c.applyDebuff(v, "vuln", 5, Math.min(0.24, (v.stacks.poison?.count ?? 1) * 0.045));
     }
   },
   toxic_gale_wing(c) {
@@ -1166,16 +1251,16 @@ const handlers: Record<string, SkillHandler> = {
     const ticks = c.rank >= 2 ? 2 : 1;
     const list = c.foes(8).filter((v) => distance(v, t) <= 2.8);
     const pCount = t.stacks.poison?.count ?? 0;
-    const pPow = t.stacks.poison?.power ?? Math.round(c.stat * 0.2);
+    const pPow = t.stacks.poison?.power ?? Math.round(c.stat * 0.16);
     for (const v of list) {
       c.strike(v, c.raw);
       if (c.rank >= 3 && pCount > 0 && v !== t) {
-        c.addStack(v, "poison", pCount, pPow, 6, 20);
-        if (c.rank >= 5) c.gainEnergy(c.unit, 90);
+        c.addStack(v, "poison", Math.min(4, pCount), pPow, 6, 16);
+        if (c.rank >= 5) c.gainEnergy(c.unit, 70);
       }
-      if (c.rank >= 5 && (v.stacks.poison?.count ?? 0) > 0) c.control(v, 1.2, "root");
+      if (c.rank >= 5 && (v.stacks.poison?.count ?? 0) > 0) c.control(v, 1.0, "root");
     }
-    if ((t.stacks.poison?.count ?? 0) > 0) c.detonatePoison(t, 0.2 * ticks, true);
+    if ((t.stacks.poison?.count ?? 0) > 0) c.detonatePoison(t, 0.18 * ticks, true);
     if (c.rank >= 3) {
       for (const a of c.allies(8).slice(0, 2)) c.cleanse(a);
     }
@@ -1183,59 +1268,65 @@ const handlers: Record<string, SkillHandler> = {
   emerald_plague_breath(c) {
     for (const v of c.foes(10)) {
       c.strike(v, c.raw);
-      c.addStack(v, "poison", 3, Math.round(c.stat * 0.22), 6, 30);
-      if (c.rank >= 3) c.applyDebuff(v, "slow", 5, 0.4);
+      c.addStack(v, "poison", 3, Math.round(c.stat * 0.17), 6, 20);
+      if (c.rank >= 3) c.applyDebuff(v, "slow", 5, 0.35);
       if (c.rank >= 5) {
-        const before = v.stacks.poison?.count ?? 0;
-        c.detonatePoison(v, 1.1, false, 1);
-        c.addStack(v, "poison", Math.max(3, before * 2), Math.round(c.stat * 0.22), 6, 30);
+        c.detonatePoison(v, 0.55, true, 0.35);
       }
     }
   },
 
   // 28. 冰幽灵 ice_ghost
   frost_chains(c) {
-    const list = c.rank >= 3 ? c.foes(8).slice(0, 2) : c.target ? [c.target] : [];
-    const slow = byRank(c.rank, [0.3, 0.38, 0.38, 0.42, 0.45]);
+    const count = c.rank >= 5 ? 3 : c.rank >= 2 ? 2 : 1;
+    const list = c.foes(8).slice(0, count);
+    const slow = byRank(c.rank, [0.26, 0.32, 0.34, 0.38, 0.42]);
     for (const v of list) {
       c.strike(v, c.raw);
       c.applyDebuff(v, "slow", 4, slow);
-      if (c.rank >= 3) c.control(v, c.rank >= 4 ? 1.7 : 1.4, "root");
-      if (c.rank >= 5) c.applyDebuff(v, "vuln", 4, 0.35);
+      c.applyDebuff(v, "weaken", 3.5, c.rank >= 3 ? 0.16 : 0.12);
+      if (c.rank >= 3) c.control(v, c.rank >= 4 ? 1.5 : 1.2, "root");
+      if (c.rank >= 5) c.applyDebuff(v, "vuln", 4, 0.28);
     }
   },
   glacier_shield(c) {
-    const count = c.rank >= 3 ? 2 : 1;
-    const pctHp = byRank(c.rank, [0.16, 0.22, 0.22, 0.28, 0.32]);
-    const defBoost = byRank(c.rank, [0.2, 0.28, 0.28, 0.36, 0.4]);
-    const list = [...c.allies(10)].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp).slice(0, count);
+    const count = c.rank >= 3 ? 3 : 2;
+    const pctHp = byRank(c.rank, [0.14, 0.18, 0.22, 0.26, 0.3]);
+    const defBoost = byRank(c.rank, [0.16, 0.22, 0.26, 0.32, 0.36]);
+    const list = [...c.allies(12)].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp).slice(0, count);
     for (const a of list) {
       c.addBarrier(a, a.attributes.MaxHp * pctHp);
       c.applyBuff(a, "def", 4, defBoost);
-      if (c.rank >= 3) c.cleanse(a);
-      if (c.rank >= 5) c.heal(a, Math.round(a.attributes.MaxHp * 0.15));
+      if (c.rank >= 3) {
+        c.applyBuff(a, "dmgReduction", 3, 0.14);
+        c.heal(a, Math.round(a.attributes.MaxHp * (c.rank >= 4 ? 0.12 : 0.09)));
+        c.cleanse(a);
+      }
     }
   },
   absolute_zero_blizzard(c) {
     for (const v of c.foes(12)) {
       c.strike(v, c.raw);
       c.applyDebuff(v, "slow", 5, 0.35);
-      if (c.rank >= 3) c.control(v, 1.8, "stun");
+      if (c.rank >= 3) c.control(v, 1.6, "stun");
     }
     if (c.rank >= 3) {
-      const shieldPct = c.rank >= 4 ? 0.24 : 0.18;
-      for (const a of c.allies(12)) c.addBarrier(a, a.attributes.MaxHp * shieldPct);
+      const shieldPct = c.rank >= 4 ? 0.22 : 0.16;
+      for (const a of c.allies(12)) {
+        c.addBarrier(a, a.attributes.MaxHp * shieldPct);
+        c.gainEnergy(a, 90);
+      }
     }
     if (c.rank >= 5) {
       c.spawnZone({
         x: c.unit.x,
         z: c.unit.z,
-        remaining: 6,
+        remaining: 5,
         power: 0,
         radius: 15,
         kind: "blizzard",
-        allyEnergy: 50,
-        enemyStunTick: 0.4,
+        allyEnergy: 40,
+        enemyStunTick: 0.35,
       });
     }
   },
@@ -1243,55 +1334,55 @@ const handlers: Record<string, SkillHandler> = {
   // 29. 萨满兽人 shaman_orc
   bloodlust_totem(c) {
     const count = c.rank >= 3 ? 3 : 2;
-    const atk = byRank(c.rank, [0.2, 0.26, 0.26, 0.34, 0.4]);
-    const haste = byRank(c.rank, [0.18, 0.24, 0.24, 0.32, 0.38]);
+    const atk = byRank(c.rank, [0.18, 0.23, 0.25, 0.3, 0.35]);
+    const haste = byRank(c.rank, [0.16, 0.21, 0.23, 0.28, 0.32]);
     const list = [...c.allies(10)].sort((a, b) => Math.max(b.attributes.Attack, b.attributes.Magic) - Math.max(a.attributes.Attack, a.attributes.Magic)).slice(0, count);
     for (const a of list) {
       c.applyBuff(a, "atk", 4, atk);
       c.applyBuff(a, "haste", 4, haste);
       if (c.rank >= 3) {
-        c.applyBuff(a, "lifesteal", 4, 0.2);
-        c.gainEnergy(a, c.rank >= 4 ? 125 : 100);
+        c.applyBuff(a, "lifesteal", 4, 0.18);
+        c.gainEnergy(a, c.rank >= 4 ? 105 : 85);
       }
       if (c.rank >= 5) {
         const foe = c.foes(10)[0];
-        if (foe) c.strike(foe, c.stat * 0.35);
+        if (foe) c.strike(foe, c.stat * 0.32);
       }
     }
   },
   hex_weakness(c) {
     const list = c.rank >= 5 ? c.foes(8).slice(0, 3) : c.target ? [c.target] : [];
-    const shred = byRank(c.rank, [0.2, 0.26, 0.26, 0.32, 0.36]);
+    const shred = byRank(c.rank, [0.18, 0.24, 0.25, 0.3, 0.34]);
     for (const v of list) {
       c.strike(v, c.raw);
       c.applyDebuff(v, "armorBreak", 4, shred);
       c.applyDebuff(v, "resBreak", 4, shred);
-      c.applyDebuff(v, "weaken", 4, byRank(c.rank, [0.18, 0.24, 0.24, 0.3, 0.34]));
+      c.applyDebuff(v, "weaken", 4, byRank(c.rank, [0.17, 0.22, 0.23, 0.28, 0.3]));
       if (c.rank >= 3 && v === list[0]) {
-        c.control(v, c.rank >= 4 ? 1.8 : 1.5, "stun");
+        c.control(v, c.rank >= 4 ? 1.6 : 1.3, "stun");
         c.dispelEnemy(v);
       }
-      if (c.rank >= 5) c.applyDebuff(v, "vuln", 4, 0.28);
+      if (c.rank >= 5) c.applyDebuff(v, "vuln", 4, 0.24);
     }
   },
   ancestral_frenzy(c) {
-    const dur = c.rank >= 5 ? 8 : 6;
-    const boost = byRank(c.rank, [0.25, 0.33, 0.33, 0.42, 0.5]);
-    const healPct = byRank(c.rank, [0.18, 0.24, 0.24, 0.3, 0.35]);
+    const dur = c.rank >= 5 ? 7 : 6;
+    const boost = byRank(c.rank, [0.23, 0.3, 0.31, 0.38, 0.44]);
+    const healPct = byRank(c.rank, [0.17, 0.21, 0.23, 0.27, 0.32]);
     for (const a of c.allies(12)) {
       c.applyBuff(a, "atk", dur, boost);
       c.applyBuff(a, "haste", dur, boost);
       c.heal(a, Math.round(a.attributes.MaxHp * healPct));
-      if (c.rank >= 3) c.gainEnergy(a, 220);
+      if (c.rank >= 3) c.gainEnergy(a, 190);
       if (c.rank >= 5) {
-        c.applyBuff(a, "crit", dur, 0.25);
-        c.applyBuff(a, "undying", 2.5, 1);
+        c.applyBuff(a, "crit", dur, 0.24);
+        c.applyBuff(a, "dmgReduction", dur, 0.2);
       }
     }
     if (c.rank >= 3) {
       for (const v of c.foes(12)) {
-        c.strike(v, c.stat * 2.2);
-        c.control(v, 0.8, "stun");
+        c.strike(v, c.stat * 1.8);
+        c.control(v, 0.7, "stun");
       }
     }
   },
@@ -1300,39 +1391,43 @@ const handlers: Record<string, SkillHandler> = {
   frog_leap_slash(c) {
     const t = c.target;
     if (!t) return;
+    if (c.rank >= 3) {
+      c.applyBuff(c.unit, "invuln", 0.35, 1);
+      c.applyBuff(c.unit, "superArmor", 1.1, 1);
+    }
     c.blinkNear(t);
     c.strike(t, c.raw);
-    c.applyDebuff(t, "slow", 3, c.rank >= 2 ? 0.32 : 0.25);
-    c.taunt(t, 2.5);
+    c.applyDebuff(t, "slow", 3, c.rank >= 2 ? 0.28 : 0.22);
+    c.taunt(t, 2.2);
     if (c.rank >= 3) {
-      for (const v of c.foes(2.4)) c.control(v, 1.2, "stun");
-      c.applyDebuff(t, "disarm", 1.5, 1);
+      c.control(t, 0.85, "stun");
+      c.applyDebuff(t, "disarm", 1.1, 1);
     }
     if (c.rank >= 5) {
-      c.applyBuff(c.unit, "dodge", 3, 0.35);
-      c.applyBuff(c.unit, "haste", 3, 0.3);
+      c.applyBuff(c.unit, "dodge", 2.5, 0.24);
+      c.applyBuff(c.unit, "haste", 2.5, 0.22);
     }
   },
   water_mirror_counter(c) {
-    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.16, 0.22, 0.22, 0.28, 0.32]);
-    const guard = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
+    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.15, 0.18, 0.2, 0.24, 0.28]);
+    const guard = byRank(c.rank, [0.19, 0.23, 0.25, 0.29, 0.32]);
     c.addBarrier(c.unit, shield);
-    c.applyBuff(c.unit, "dmgReduction", 4, guard);
+    c.applyBuff(c.unit, "dmgReduction", 3.5, guard);
     if (c.rank >= 3) {
       c.cleanse(c.unit);
-      for (const v of c.foes(2.8)) c.strike(v, c.unit.attributes.Attack * 1.5);
+      for (const v of c.foes(2.8)) c.strike(v, c.unit.attributes.Attack * 1.05);
     }
-    if (c.rank >= 5) c.applyBuff(c.unit, "thorns", 4, 0.4);
+    if (c.rank >= 5) c.applyBuff(c.unit, "thorns", 3.5, 0.28);
   },
   spirit_frog_blitz(c) {
-    const hits = c.rank >= 5 ? 5 : 3;
+    const hits = c.rank >= 5 ? 4 : 3;
     const foes = c.foes(6);
-    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.3, 0.4, 0.4, 0.5, 0.6]);
+    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.22, 0.28, 0.32, 0.38, 0.42]);
     c.addBarrier(c.unit, shield);
     if (c.rank >= 5) {
-      c.applyBuff(c.unit, "dmgReduction", 3, 0.85);
+      c.applyBuff(c.unit, "dmgReduction", 3, 0.38);
       c.applyBuff(c.unit, "controlGuard", 3, 1);
-      c.applyBuff(c.unit, "thorns", 5, 0.6);
+      c.applyBuff(c.unit, "thorns", 5, 0.45);
     }
     for (let i = 0; i < hits; i++) {
       for (const v of foes) c.strike(v, c.raw / hits);
@@ -1340,20 +1435,20 @@ const handlers: Record<string, SkillHandler> = {
     if (c.rank >= 3) {
       const center = foes[0];
       for (const v of foes) {
-        if (center) c.pullOrPush(v, center, -0.6);
-        c.control(v, 1.5, "stun");
+        if (center) c.pullOrPush(v, center, -0.5);
+        c.control(v, 1.0, "stun");
       }
-      for (const a of c.allies(12)) c.applyBuff(a, "dodge", 4, 0.2);
+      for (const a of c.allies(12)) c.applyBuff(a, "dodge", 4, 0.16);
     }
-    if (c.rank >= 5) for (const v of foes) c.taunt(v, 3);
+    if (c.rank >= 5) for (const v of foes) c.taunt(v, 2.5);
   },
 
   // 31. 暴风兽 storm_beast
   gale_roar(c) {
     const debuff = c.rank >= 5 ? 0.35 : c.rank >= 2 ? 0.25 : 0.2;
-    for (const v of c.foes(3.2)) {
+    for (const v of c.foes(3.8)) {
       c.strike(v, c.raw);
-      c.pullOrPush(v, c.unit, 0.6);
+      c.taunt(v, 2.6);
       c.applyDebuff(v, "slow", 4, debuff);
       c.applyDebuff(v, "weaken", 4, debuff);
       if (c.rank >= 3) {
@@ -1361,122 +1456,132 @@ const handlers: Record<string, SkillHandler> = {
         v.barrier = 0;
       }
     }
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.12, 0.15, 0.17, 0.2, 0.22]));
+    c.applyBuff(c.unit, "dmgReduction", 3.5, 0.18);
   },
   cyclone_ward(c) {
-    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.18, 0.24, 0.24, 0.3, 0.35]);
-    const def = byRank(c.rank, [0.2, 0.28, 0.28, 0.36, 0.42]);
-    const list = c.rank >= 3 ? c.allies(5).slice(0, 3) : [c.unit];
+    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.18, 0.24, 0.25, 0.3, 0.34]);
+    const def = byRank(c.rank, [0.22, 0.28, 0.3, 0.36, 0.42]);
+    const list = c.rank >= 2 ? c.allies(6).slice(0, 3) : [c.unit];
     for (const a of list) {
       c.addBarrier(a, shield);
       c.applyBuff(a, "def", 4, def);
-      if (c.rank >= 3) c.applyBuff(a, "dmgReduction", 4, 0.25);
+      if (c.rank >= 2) c.applyBuff(a, "spellGuard", 4, 0.22);
+      if (c.rank >= 3) c.applyBuff(a, "dmgReduction", 4, 0.22);
     }
     if (c.rank >= 5) {
       c.unit.regeneration = 4;
       c.unit.regenTick = 1;
       c.unit.regenOwner = c.unit.id;
-      for (const v of c.foes(2.8)) c.strike(v, c.stat * 1.2);
+      for (const v of c.foes(2.8)) c.strike(v, c.stat * 1.1);
     }
   },
   sky_hurricane_wall(c) {
     const center = c.target ?? c.foes(5)[0];
-    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.38, 0.5, 0.5, 0.64, 0.8]);
+    const shield = c.unit.attributes.MaxHp * byRank(c.rank, [0.38, 0.48, 0.5, 0.62, 0.72]);
     c.addBarrier(c.unit, shield);
     for (const v of c.foes(5.5)) {
       c.strike(v, c.raw);
+      c.taunt(v, 2.5);
       if (c.rank >= 3 && center) {
         c.pullOrPush(v, center, -0.8);
-        c.control(v, 2.0, "stun");
+        c.control(v, 1.8, "stun");
       }
-      if (c.rank >= 5) c.applyDebuff(v, "weaken", 6, 0.45);
+      if (c.rank >= 5) c.applyDebuff(v, "weaken", 6, 0.4);
     }
     if (c.rank >= 3) {
       for (const a of c.allies(12)) {
-        c.applyBuff(a, "dmgReduction", 5, 0.3);
-        if (c.rank >= 5) c.applyBuff(a, "haste", 6, 0.35);
+        c.applyBuff(a, "dmgReduction", 5, 0.28);
+        if (c.rank >= 5) c.applyBuff(a, "haste", 6, 0.3);
       }
     }
   },
 
   // 32. 雷鸣兽 thunder_beast
   thunder_stomp(c) {
-    for (const v of c.foes(3.2)) {
+    for (const v of c.foes(3.4)) {
       c.strike(v, c.raw);
-      c.addStack(v, "mark", 1, Math.round(c.stat * 0.2), 5);
+      c.taunt(v, 2.2);
+      c.addStack(v, "mark", 1, Math.round(c.stat * 0.16), 5);
       if (c.rank >= 3) {
-        c.control(v, 1.2, "stun");
-        c.applyDebuff(v, "resBreak", 4, 0.25);
+        c.control(v, 1.0, "stun");
+        c.applyDebuff(v, "resBreak", 4, 0.2);
       }
       if (c.rank >= 5) {
-        const stolen = c.drainEnergy(v, 60);
+        const stolen = c.drainEnergy(v, 50);
         c.gainEnergy(c.unit, stolen);
       }
     }
   },
   lightning_scales(c) {
-    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.16, 0.22, 0.22, 0.28, 0.34]));
-    c.applyBuff(c.unit, "def", 5, byRank(c.rank, [0.22, 0.3, 0.3, 0.38, 0.44]));
-    c.applyBuff(c.unit, "thorns", 5, c.rank >= 3 ? 0.35 : 0.2);
-    if (c.rank >= 5) c.applyBuff(c.unit, "controlGuard", 5, 1);
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.12, 0.16, 0.17, 0.21, 0.25]));
+    c.applyBuff(c.unit, "def", 5, byRank(c.rank, [0.18, 0.24, 0.26, 0.32, 0.36]));
+    c.applyBuff(c.unit, "thorns", 5, c.rank >= 3 ? 0.28 : 0.18);
+    if (c.rank >= 5) c.applyBuff(c.unit, "controlGuard", 4, 1);
   },
   heavenly_thunder_doom(c) {
     for (const v of c.foes(5)) {
       c.strike(v, c.raw);
-      if (c.rank >= 3) c.control(v, 2.0, "stun");
+      if (c.rank >= 3) c.control(v, 1.6, "stun");
     }
-    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.35, 0.45, 0.45, 0.58, 0.7]));
-    if (c.rank >= 3) c.applyBuff(c.unit, "def", 6, 0.5);
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.25, 0.32, 0.34, 0.42, 0.5]));
+    if (c.rank >= 3) c.applyBuff(c.unit, "def", 6, 0.4);
     if (c.rank >= 5) {
       c.applyBuff(c.unit, "transform", 6, 1, "thunder_beast");
-      c.unit.attributes.MaxHp = Math.round(c.unit.attributes.MaxHp * 1.4);
-      c.heal(c.unit, Math.round(c.unit.attributes.MaxHp * 0.28));
-      c.spawnZone({ x: c.unit.x, z: c.unit.z, remaining: 6, power: Math.round(c.stat * 1.3), radius: 12, kind: "thunder_avatar" });
+      c.unit.attributes.MaxHp = Math.round(c.unit.attributes.MaxHp * 1.22);
+      c.heal(c.unit, Math.round(c.unit.attributes.MaxHp * 0.22));
+      c.spawnZone({ x: c.unit.x, z: c.unit.z, remaining: 6, power: Math.round(c.stat * 0.95), radius: 12, kind: "thunder_avatar" });
     }
   },
 
   // 33. 岩土兽 rock_beast
   boulder_ram(c) {
-    const defMult = byRank(c.rank, [1.0, 1.4, 1.4, 1.8, 2.0]);
+    const defMult = byRank(c.rank, [0.85, 1.1, 1.2, 1.4, 1.55]);
     const list = c.rank >= 3 ? c.foes(3.2) : c.target ? [c.target] : [];
     for (const v of list) {
       c.strike(v, c.raw + c.unit.attributes.Defense * defMult);
-      c.pullOrPush(v, c.unit, 0.6);
-      c.control(v, c.rank >= 3 ? 1.4 : 1.0, "stun");
-      if (c.rank >= 3) c.applyDebuff(v, "armorBreak", 4, 0.3);
-      if (c.rank >= 5) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.12);
+      c.taunt(v, 2.4);
+      c.control(v, c.rank >= 3 ? 1.1 : 0.8, "stun");
+      if (c.rank >= 3) c.applyDebuff(v, "armorBreak", 4, 0.24);
+      if (c.rank >= 5) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.08);
     }
     if (c.rank >= 5) c.applyBuff(c.unit, "controlGuard", 3, 1);
   },
   earth_stone_skin(c) {
-    const healPct = byRank(c.rank, [0.12, 0.16, 0.16, 0.2, 0.24]);
-    const shieldPct = byRank(c.rank, [0.16, 0.22, 0.22, 0.28, 0.32]);
-    const defPct = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
+    const healPct = byRank(c.rank, [0.1, 0.14, 0.15, 0.18, 0.2]);
+    const shieldPct = byRank(c.rank, [0.13, 0.18, 0.2, 0.24, 0.26]);
+    const defPct = byRank(c.rank, [0.22, 0.28, 0.3, 0.36, 0.4]);
     c.heal(c.unit, Math.round(c.unit.attributes.MaxHp * healPct));
     if (c.rank >= 5 && c.unit.hp < c.unit.attributes.MaxHp * 0.5) {
-      c.heal(c.unit, Math.round((c.unit.attributes.MaxHp - c.unit.hp) * 0.15));
+      c.heal(c.unit, Math.round((c.unit.attributes.MaxHp - c.unit.hp) * 0.12));
     }
     c.addBarrier(c.unit, c.unit.attributes.MaxHp * shieldPct);
     c.applyBuff(c.unit, "def", 4, defPct);
+    if (c.rank >= 2) {
+      const lowAllies = [...c.allies(10)].filter((x) => x !== c.unit).sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp).slice(0, 2);
+      for (const a of lowAllies) c.addBarrier(a, c.unit.attributes.MaxHp * 0.09);
+    }
     if (c.rank >= 3) {
       c.cleanse(c.unit);
       for (const a of c.allies(3.5).filter((x) => x !== c.unit)) {
         a.shieldShareTo = c.unit.id;
         a.shieldShareTime = 4;
-        a.shieldShareRatio = 0.3;
+        a.shieldShareRatio = 0.25;
       }
     }
   },
   seismic_avalanche(c) {
     for (const v of c.foes(5.5)) {
       c.strike(v, c.raw);
-      if (c.rank >= 3) c.control(v, 2.0, "stun");
+      c.taunt(v, 2.5);
+      if (c.rank >= 3) c.control(v, 1.8, "stun");
     }
-    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.4, 0.52, 0.52, 0.66, 0.8]));
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.4, 0.5, 0.52, 0.64, 0.75]));
     if (c.rank >= 3) {
       c.spawnZone({ x: c.unit.x, z: c.unit.z, remaining: 5, power: 0, radius: 5, kind: "fissure", enemySlow: 0.4 });
     }
     if (c.rank >= 5) {
-      c.applyBuff(c.unit, "physGuard", 6, 0.75);
+      c.applyBuff(c.unit, "physGuard", 6, 0.7);
       c.applyBuff(c.unit, "spellGuard", 6, 0.45);
       c.applyBuff(c.unit, "controlGuard", 6, 1);
       for (const a of c.allies(12).filter((x) => x !== c.unit)) {
@@ -1491,8 +1596,9 @@ const handlers: Record<string, SkillHandler> = {
   fluffy_body_slam(c) {
     const hpBonus = byRank(c.rank, [0.08, 0.1, 0.1, 0.12, 0.15]);
     const weaken = byRank(c.rank, [0.2, 0.26, 0.26, 0.34, 0.38]);
-    for (const v of c.foes(3.2)) {
+    for (const v of c.foes(3.4)) {
       c.strike(v, c.raw + c.unit.attributes.MaxHp * hpBonus);
+      c.taunt(v, 2.4);
       c.applyDebuff(v, "weaken", 4, weaken);
       if (c.rank >= 3) {
         c.control(v, 1.2, "stun");
@@ -1542,19 +1648,20 @@ const handlers: Record<string, SkillHandler> = {
   // 35. 梦魇魔龙 nightmare_dragon
   nightmare_claw(c) {
     const list = c.rank >= 3 ? c.foes(3.2).slice(0, 4) : c.target ? [c.target] : [];
-    const shred = byRank(c.rank, [0.2, 0.26, 0.26, 0.34, 0.4]);
+    const shred = byRank(c.rank, [0.18, 0.22, 0.24, 0.3, 0.34]);
     for (const v of list) {
-      const r1 = c.strike(v, c.raw * 0.5, { damageType: "physical", ignoreDefRatio: c.rank >= 5 ? 0.4 : 0 });
-      const r2 = c.strike(v, c.unit.attributes.Magic * (c.raw / Math.max(1, c.unit.attributes.Attack)) * 0.5, { damageType: "magical", ignoreDefRatio: c.rank >= 5 ? 0.4 : 0 });
+      const r1 = c.strike(v, c.raw * 0.54, { damageType: "physical", ignoreDefRatio: c.rank >= 5 ? 0.32 : 0 });
+      const r2 = c.strike(v, c.unit.attributes.Magic * (c.raw / Math.max(1, c.unit.attributes.Attack)) * 0.54, { damageType: "magical", ignoreDefRatio: c.rank >= 5 ? 0.32 : 0 });
       c.addStack(v, "mark", 1, 1, 5);
       c.applyDebuff(v, "armorBreak", 5, shred);
       c.applyDebuff(v, "resBreak", 5, shred);
       if (c.rank >= 3 && v === list[0]) {
-        c.applyDebuff(v, "weaken", 4, 0.15);
-        c.applyBuff(c.unit, "atk", 4, 0.15);
+        c.applyDebuff(v, "weaken", 4, 0.14);
+        c.applyBuff(c.unit, "atk", 4, 0.14);
       }
       if (c.rank >= 5 && (r1.critical || r2.critical)) c.unit.basicCount++;
     }
+    if (c.rank >= 2 && list.length > 0) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.1);
   },
   nether_dragon_breath(c) {
     for (const v of c.foes(4.5)) {
@@ -1562,43 +1669,48 @@ const handlers: Record<string, SkillHandler> = {
       c.applyDebuff(v, "slow", 4, 0.25);
       c.applyDebuff(v, "blind", 4, 0.25);
       if (c.rank >= 3 && (v.stacks.mark?.count ?? 0) > 0) {
-        c.control(v, 1.5, "stun");
-        c.applyDebuff(v, "vuln", 4, 0.25);
+        c.control(v, 1.4, "stun");
+        c.applyDebuff(v, "vuln", 4, 0.22);
       }
       if (c.rank >= 5) {
-        const burn = Math.round(v.attributes.MaxHp * 0.04);
+        const burn = Math.round(v.attributes.MaxHp * 0.035);
         c.addStack(v, "burn", 1, burn, 4);
-        c.addBarrier(c.unit, burn * 1.2);
+        c.addBarrier(c.unit, burn * 1.1);
       }
     }
   },
   void_wing_slash(c) {
     const t = c.target ?? c.foes(8)[0];
     if (!t) return;
+    c.applyBuff(c.unit, "invuln", 0.45, 1);
+    c.applyBuff(c.unit, "superArmor", 1.3, 1);
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.13);
     c.blinkNear(t);
-    const leech = byRank(c.rank, [0.3, 0.4, 0.4, 0.5, 0.55]);
+    const leech = byRank(c.rank, [0.3, 0.38, 0.42, 0.48, 0.52]);
     const forceCrit = c.rank >= 5 && (t.stun > 0 || t.hp < t.attributes.MaxHp * 0.5);
-    c.strike(t, c.raw * 0.5, { damageType: "physical", lifestealOverride: leech, forceCrit });
-    c.strike(t, c.unit.attributes.Magic * 1.5, { damageType: "magical", lifestealOverride: leech, forceCrit });
+    c.strike(t, c.raw * 0.55, { damageType: "physical", lifestealOverride: leech, forceCrit });
+    c.strike(t, c.unit.attributes.Magic * 1.55, { damageType: "magical", lifestealOverride: leech, forceCrit });
     if (c.rank >= 3) {
       if (t.action?.kind !== "ultimate") t.action = null;
-      c.gainEnergy(c.unit, 120);
+      c.gainEnergy(c.unit, 100);
     }
     if (c.rank >= 5 && t.hp > 0) c.triggerSkillNow(c.unit, "nightmare_claw", t);
   },
   eternal_dragon_descent(c) {
+    c.applyBuff(c.unit, "invuln", 0.6, 1);
+    c.applyBuff(c.unit, "superArmor", 1.8, 1);
     for (const v of c.foes(12)) {
-      c.strike(v, c.raw * 0.5, { damageType: "physical" });
-      c.strike(v, c.unit.attributes.Magic * (c.raw / Math.max(1, c.unit.attributes.Attack)) * 0.5, { damageType: "magical" });
+      c.strike(v, c.raw * 0.52, { damageType: "physical" });
+      c.strike(v, c.unit.attributes.Magic * (c.raw / Math.max(1, c.unit.attributes.Attack)) * 0.52, { damageType: "magical" });
       if (c.rank >= 3) {
-        c.control(v, 2.0, "stun");
-        c.strike(v, (c.unit.attributes.Attack + c.unit.attributes.Magic) * 0.9);
+        c.control(v, 1.6, "stun");
+        c.strike(v, (c.unit.attributes.Attack + c.unit.attributes.Magic) * 0.72);
       }
     }
     if (c.rank >= 5) {
-      c.applyBuff(c.unit, "transform", 8, 1, "nightmare_dragon");
-      c.applyBuff(c.unit, "atk", 8, 0.35);
-      c.applyBuff(c.unit, "controlGuard", 8, 1);
+      c.applyBuff(c.unit, "transform", 7, 1, "nightmare_dragon");
+      c.applyBuff(c.unit, "atk", 7, 0.28);
+      c.applyBuff(c.unit, "controlGuard", 7, 1);
     }
   },
 
@@ -1674,44 +1786,49 @@ const handlers: Record<string, SkillHandler> = {
 
   // 37. 牛头人 minotaur
   bull_earth_charge(c) {
+    c.applyBuff(c.unit, "superArmor", 1.8, 1);
     const foes = c.rank >= 3 ? c.foes(4.5) : c.target ? [c.target] : [];
     for (const v of foes) {
-      c.strike(v, c.raw);
+      const shattered = v.barrier > 0 ? Math.round(v.barrier * 0.85) : 0;
+      if (shattered > 0) v.barrier = Math.max(0, v.barrier - shattered);
+      c.strike(v, c.raw + Math.round(shattered * 0.25));
+      c.taunt(v, 2.4);
       c.pullOrPush(v, c.unit, 1.2);
-      c.control(v, c.rank >= 3 ? 1.5 : c.rank >= 2 ? 1.4 : 1.2, "stun");
-      if (c.rank >= 5) c.applyDebuff(v, "armorBreak", 5, 0.4);
+      c.control(v, c.rank >= 3 ? 1.4 : c.rank >= 2 ? 1.3 : 1.1, "stun");
+      if (c.rank >= 5) c.applyDebuff(v, "armorBreak", 5, 0.35);
     }
-    if (c.rank >= 3) c.addBarrier(c.unit, c.unit.attributes.MaxHp * (c.rank >= 4 ? 0.26 : 0.2));
+    c.addBarrier(c.unit, c.unit.attributes.MaxHp * byRank(c.rank, [0.12, 0.15, 0.17, 0.2, 0.22]));
     if (c.rank >= 5) c.applyBuff(c.unit, "controlGuard", 4, 1);
   },
   whirlwind_axe_rend(c) {
     const leech = byRank(c.rank, [0.3, 0.4, 0.4, 0.5, 0.55]);
     const foes = c.foes(3.2);
     for (const v of foes) {
-      const bonus = c.rank >= 3 && (v.stun > 0 || v.slow > 0) ? 1.45 : 1;
+      const bonus = c.rank >= 3 && (v.stun > 0 || v.slow > 0) ? 1.4 : 1;
       c.strike(v, c.raw * bonus, { lifestealOverride: leech });
       if (c.rank >= 3) c.applyDebuff(v, "slow", 4, 0.3);
     }
     if (c.rank >= 5 && foes.length > 0) {
-      c.applyBuff(c.unit, "dmgReduction", 4, Math.min(0.4, foes.length * 0.1));
+      c.applyBuff(c.unit, "dmgReduction", 4, Math.min(0.35, foes.length * 0.09));
     }
   },
   war_stomp_quake(c) {
     const range = c.rank >= 3 ? 6.5 : 3.2;
-    const stunSec = byRank(c.rank, [1.0, 1.3, 1.3, 1.6, 1.8]);
+    const stunSec = byRank(c.rank, [1.0, 1.2, 1.25, 1.5, 1.6]);
     for (const v of c.foes(range)) {
       c.strike(v, c.raw);
       c.control(v, stunSec, "stun");
       c.taunt(v, 2);
       if (c.rank >= 3) {
         v.barrier = 0;
-        c.applyDebuff(v, "weaken", 4, 0.3);
+        c.applyDebuff(v, "weaken", 4, 0.26);
       }
-      if (c.rank >= 5) c.applyDebuff(v, "vuln", 4, 0.5);
+      if (c.rank >= 5) c.applyDebuff(v, "vuln", 4, 0.32);
     }
-    if (c.rank >= 5) c.heal(c.unit, Math.round(c.unit.attributes.MaxHp * 0.15));
+    if (c.rank >= 5) c.heal(c.unit, Math.round(c.unit.attributes.MaxHp * 0.12));
   },
   heaven_split_axe(c) {
+    c.applyBuff(c.unit, "superArmor", 2.0, 1);
     const stunSec = byRank(c.rank, [1.8, 2.0, 2.0, 2.2, 2.5]);
     for (const v of c.foes(12)) {
       c.strike(v, c.raw);
@@ -1733,29 +1850,29 @@ const handlers: Record<string, SkillHandler> = {
   // 38. 末日撒旦 doomsday_satan
   obsidian_saber(c) {
     const list = c.rank >= 3 ? c.foes(4.5) : c.target ? [c.target] : [];
-    const shred = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
+    const shred = byRank(c.rank, [0.18, 0.22, 0.24, 0.28, 0.32]);
     for (const v of list) {
-      const hpBonus = c.rank >= 5 ? v.hp * 0.12 : 0;
+      const hpBonus = c.rank >= 5 ? v.hp * 0.07 : 0;
       c.strike(v, c.raw + hpBonus, { forceCrit: c.rank >= 5 && v.hp > v.attributes.MaxHp * 0.5 });
       c.applyDebuff(v, "armorBreak", 5, shred);
-      c.applyDebuff(v, "weaken", 5, 0.15);
+      c.applyDebuff(v, "weaken", 5, 0.14);
     }
-    c.applyBuff(c.unit, "atk", 5, 0.15);
-    if (c.rank >= 3) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.18);
+    c.applyBuff(c.unit, "atk", 5, 0.14);
+    if (c.rank >= 3) c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.14);
   },
   abyss_dark_blast(c) {
     const center = c.target ?? c.foes(6)[0];
     if (!center) return;
     let totalHeal = 0;
-    for (const v of c.foes(7).filter((x) => distance(x, center) <= (c.rank >= 5 ? 4.5 : 3.0))) {
+    for (const v of c.foes(7).filter((x) => distance(x, center) <= (c.rank >= 5 ? 4.2 : 3.0))) {
       const r = c.strike(v, c.raw);
-      totalHeal += Math.round(r.loss * 0.35);
-      c.addStack(v, "wither", 1, Math.round(c.stat * 0.18), 5);
-      c.applyDebuff(v, "resBreak", 5, 0.25);
+      totalHeal += Math.round(r.loss * 0.28);
+      c.addStack(v, "wither", 1, Math.round(c.stat * 0.15), 5);
+      c.applyDebuff(v, "resBreak", 5, 0.22);
       if (c.rank >= 3) {
         c.pullOrPush(v, center, -0.7);
-        c.control(v, 1.4, "root");
-        c.applyDebuff(v, "energyLock", 2, 1);
+        c.control(v, 1.2, "root");
+        c.applyDebuff(v, "energyLock", 1.8, 1);
       }
     }
     if (c.rank >= 5 && totalHeal > 0) {
@@ -1764,18 +1881,18 @@ const handlers: Record<string, SkillHandler> = {
     }
   },
   demon_edict(c) {
-    const amp = byRank(c.rank, [0.2, 0.28, 0.28, 0.35, 0.4]);
+    const amp = byRank(c.rank, [0.15, 0.2, 0.22, 0.26, 0.3]);
     for (const a of c.allies(12)) {
       c.applyBuff(a, "atk", 4, amp);
-      if (c.rank >= 3) c.gainEnergy(a, 120);
+      if (c.rank >= 3) c.gainEnergy(a, 80);
     }
     for (const v of c.foes(12)) {
       c.strike(v, c.raw * 0.5, { damageType: "physical" });
-      c.strike(v, c.unit.attributes.Magic * 0.8, { damageType: "magical" });
+      c.strike(v, c.unit.attributes.Magic * 0.65, { damageType: "magical" });
       c.applyDebuff(v, "weaken", 4, amp);
       if (c.rank >= 3) c.dispelEnemy(v);
-      if (c.rank >= 5 && v.hp > 0 && v.hp < v.attributes.MaxHp * 0.25) {
-        c.strike(v, (c.unit.attributes.Attack + c.unit.attributes.Magic) * 1.75, { ignoreDefRatio: 1 });
+      if (c.rank >= 5 && v.hp > 0 && v.hp < v.attributes.MaxHp * 0.22) {
+        c.strike(v, (c.unit.attributes.Attack + c.unit.attributes.Magic) * 1.2, { ignoreDefRatio: 1 });
       }
     }
   },
@@ -1783,47 +1900,48 @@ const handlers: Record<string, SkillHandler> = {
     for (const v of c.foes(12)) {
       c.strike(v, c.raw * 0.5, { damageType: "physical" });
       c.strike(v, c.unit.attributes.Magic * (c.raw / Math.max(1, c.unit.attributes.Attack)) * 0.5, { damageType: "magical" });
-      if (c.rank >= 3) c.control(v, 2.0, "stun");
+      if (c.rank >= 3) c.control(v, 1.3, "stun");
       if (c.rank >= 5) {
-        c.applyDebuff(v, "weaken", 8, 0.25);
-        c.applyDebuff(v, "healBlock", 8, 1.0);
+        c.applyDebuff(v, "weaken", 6, 0.2);
+        c.applyDebuff(v, "healBlock", 6, 0.7);
       }
     }
     if (c.rank >= 3) {
-      c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.5);
-      c.applyBuff(c.unit, "dmgReduction", 6, 0.4);
+      c.addBarrier(c.unit, c.unit.attributes.MaxHp * 0.35);
+      c.applyBuff(c.unit, "dmgReduction", 5, 0.28);
     }
     if (c.rank >= 5) {
-      c.spawnZone({ x: c.unit.x, z: c.unit.z, remaining: 8, power: Math.round(c.stat * 0.7), radius: 14, kind: "purgatory", enemyWeaken: 0.25 });
+      c.spawnZone({ x: c.unit.x, z: c.unit.z, remaining: 6, power: Math.round(c.stat * 0.45), radius: 14, kind: "purgatory", enemyWeaken: 0.2 });
     }
   },
 
   // 39. 法老兽 pharaoh_beast
   royal_scepter_smite(c) {
-    const blind = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
-    const trueDmg = c.rank >= 5 ? Math.round((c.unit.attributes.Defense + c.unit.attributes.Resistance) * 1.8) : 0;
-    for (const v of c.foes(3.6)) {
+    const blind = byRank(c.rank, [0.22, 0.28, 0.3, 0.36, 0.4]);
+    const trueDmg = c.rank >= 5 ? Math.round((c.unit.attributes.Defense + c.unit.attributes.Resistance) * 0.42) : 0;
+    for (const v of c.foes(4.5)) {
       c.strike(v, c.raw, { trueDamage: trueDmg });
       c.taunt(v, 2.5);
       c.applyDebuff(v, "blind", 4, blind);
       if (c.rank >= 3) {
-        c.control(v, 1.4, "stun");
-        c.applyDebuff(v, "weaken", 4, 0.3);
-        c.applyDebuff(v, "slow", 4, 0.3);
+        c.control(v, 1.2, "stun");
+        c.applyDebuff(v, "weaken", 4, 0.24);
+        c.applyDebuff(v, "slow", 4, 0.24);
       }
       if (c.rank >= 5) {
-        const stolen = c.drainEnergy(v, 80);
+        const stolen = c.drainEnergy(v, 55);
         c.gainEnergy(c.unit, stolen);
       }
     }
+    c.applyBuff(c.unit, "dmgReduction", 3.5, 0.16);
   },
   pyramid_immortal_shield(c) {
-    const selfShield = c.unit.attributes.MaxHp * byRank(c.rank, [0.24, 0.32, 0.32, 0.42, 0.5]);
-    const allyShield = c.unit.attributes.MaxHp * byRank(c.rank, [0.15, 0.2, 0.2, 0.26, 0.32]);
-    const def = byRank(c.rank, [0.3, 0.4, 0.4, 0.55, 0.65]);
+    const selfShield = c.unit.attributes.MaxHp * byRank(c.rank, [0.24, 0.3, 0.32, 0.38, 0.44]);
+    const allyShield = c.unit.attributes.MaxHp * byRank(c.rank, [0.16, 0.19, 0.21, 0.25, 0.28]);
+    const def = byRank(c.rank, [0.28, 0.36, 0.38, 0.48, 0.56]);
     c.addBarrier(c.unit, selfShield);
     c.applyBuff(c.unit, "def", 5, def);
-    for (const a of c.rank >= 3 ? c.allies(12) : c.allies(4.5)) {
+    for (const a of c.allies(12)) {
       if (a !== c.unit) c.addBarrier(a, allyShield);
       if (c.rank >= 3) c.cleanse(a);
       if (c.rank >= 5) {
@@ -1831,7 +1949,7 @@ const handlers: Record<string, SkillHandler> = {
         if (a !== c.unit) {
           a.shieldShareTo = c.unit.id;
           a.shieldShareTime = 5;
-          a.shieldShareRatio = 0.4;
+          a.shieldShareRatio = 0.35;
         }
       }
     }
@@ -1869,33 +1987,34 @@ const handlers: Record<string, SkillHandler> = {
   // 40. 美杜莎 medusa
   split_venom_arrows(c) {
     const arrows = c.rank >= 3 ? 5 : 3;
+    const perArrowScale = arrows >= 5 ? 0.58 : 0.78;
     const foes = c.foes(8);
-    const slow = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
+    const slow = byRank(c.rank, [0.22, 0.28, 0.28, 0.34, 0.38]);
     for (let i = 0; i < arrows && foes.length; i++) {
       const v = foes[i % foes.length]!;
       const poisoned = (v.stacks.poison?.count ?? 0) > 0 || v.petrify > 0;
-      const td = c.rank >= 5 ? Math.round(v.attributes.MaxHp * 0.05) : 0;
-      c.strike(v, c.raw, { forceCrit: c.rank >= 5 && poisoned, trueDamage: td });
-      c.addStack(v, "poison", 2, Math.round(c.stat * 0.18), 6, 20);
-      c.applyDebuff(v, "slow", 4, slow);
-      if (c.rank >= 3) c.applyDebuff(v, "resBreak", 4, 0.2);
+      const td = c.rank >= 5 ? Math.round(v.attributes.MaxHp * 0.025) : 0;
+      c.strike(v, c.raw * perArrowScale, { forceCrit: c.rank >= 5 && poisoned, trueDamage: td });
+      c.addStack(v, "poison", 1, Math.round(c.stat * 0.16), 6, 15);
+      c.applyDebuff(v, "slow", 3.5, slow);
+      if (c.rank >= 3) c.applyDebuff(v, "resBreak", 4, 0.16);
     }
   },
   arcane_serpent_pack(c) {
-    const drain = byRank(c.rank, [70, 95, 95, 120, 140]);
+    const drain = byRank(c.rank, [45, 55, 60, 75, 90]);
     let stolenSum = 0;
     for (const v of c.foes(8)) {
-      c.strike(v, c.raw);
+      c.strike(v, c.raw * 0.75);
       stolenSum += c.drainEnergy(v, drain);
-      if (c.rank >= 3) c.silence(v, 1.5);
+      if (c.rank >= 3) c.silence(v, 1.1);
       if (c.rank >= 5) c.dispelEnemy(v);
     }
-    c.gainEnergy(c.unit, Math.round(stolenSum * 0.5));
+    c.gainEnergy(c.unit, Math.min(240, Math.round(stolenSum * 0.35)));
     if (c.rank >= 3 && stolenSum > 0) {
       const topAlly = [...c.allies(12)].filter((a) => a !== c.unit).sort((a, b) => b.energy - a.energy)[0];
-      if (topAlly) c.gainEnergy(topAlly, Math.round(stolenSum * 0.5));
+      if (topAlly) c.gainEnergy(topAlly, Math.min(200, Math.round(stolenSum * 0.3)));
     }
-    if (c.rank >= 5) c.addBarrier(c.unit, c.stat * 3.0);
+    if (c.rank >= 5) c.addBarrier(c.unit, c.stat * 1.4);
   },
   gorgon_glare_wave(c) {
     const rootSec = c.rank >= 2 ? 1.6 : 1.2;
@@ -1917,14 +2036,14 @@ const handlers: Record<string, SkillHandler> = {
     }
   },
   petrifying_gaze(c) {
-    const sec = byRank(c.rank, [2.0, 2.4, 2.4, 2.8, 3.2]);
+    const sec = byRank(c.rank, [1.4, 1.6, 1.7, 1.9, 2.1]);
     for (const v of c.foes(12)) {
       c.strike(v, c.raw);
       c.control(v, sec, "petrify");
       if (c.rank >= 3) {
-        c.applyDebuff(v, "armorBreak", sec, 0.5);
-        c.applyDebuff(v, "resBreak", sec, 0.5);
-        c.applyDebuff(v, "vuln", sec, 0.35);
+        c.applyDebuff(v, "armorBreak", sec, 0.35);
+        c.applyDebuff(v, "resBreak", sec, 0.35);
+        c.applyDebuff(v, "vuln", sec, 0.22);
       }
     }
   },
@@ -1933,35 +2052,35 @@ const handlers: Record<string, SkillHandler> = {
   wither_doom_orb(c) {
     const center = c.target ?? c.foes(8)[0];
     if (!center) return;
-    const waves = c.rank >= 3 ? 3 : 1;
-    const shred = byRank(c.rank, [0.25, 0.32, 0.32, 0.4, 0.45]);
+    const waves = c.rank >= 3 ? 2 : 1;
+    const shred = byRank(c.rank, [0.18, 0.22, 0.24, 0.28, 0.32]);
     const list = c.foes(8).filter((v) => distance(v, center) <= 3.0);
     for (const v of list) {
-      const td = c.rank >= 3 ? Math.round(v.hp * 0.1) : 0;
+      const td = c.rank >= 3 ? Math.round(v.hp * 0.06) : 0;
       c.strike(v, c.raw, { trueDamage: td });
       c.applyDebuff(v, "resBreak", 5, shred);
-      c.applyDebuff(v, "healBlock", 5, 0.5);
-      c.addStack(v, "wither", waves, c.rank >= 5 ? 40 : 0, 5);
-      if (c.rank >= 5) c.applyDebuff(v, "vuln", 5, 0.25);
+      c.applyDebuff(v, "healBlock", 5, 0.45);
+      c.addStack(v, "wither", waves, c.rank >= 5 ? 32 : 0, 5);
+      if (c.rank >= 5) c.applyDebuff(v, "vuln", 5, 0.2);
     }
   },
   necromancer_decree(c) {
-    const atk = byRank(c.rank, [0.22, 0.3, 0.3, 0.38, 0.42]);
-    const leech = byRank(c.rank, [0.15, 0.2, 0.2, 0.25, 0.3]);
+    const atk = byRank(c.rank, [0.16, 0.2, 0.22, 0.26, 0.3]);
+    const leech = byRank(c.rank, [0.12, 0.16, 0.18, 0.22, 0.24]);
     for (const a of c.allies(12)) {
       c.applyBuff(a, "atk", 5, atk);
       c.applyBuff(a, "lifesteal", 5, leech);
-      if (c.rank >= 3) c.addBarrier(a, a.attributes.MaxHp * 0.16);
+      if (c.rank >= 3) c.addBarrier(a, a.attributes.MaxHp * 0.13);
       if (c.rank >= 5) {
-        c.applyBuff(a, "crit", 5, 0.3);
-        c.gainEnergy(a, 150);
+        c.applyBuff(a, "crit", 5, 0.22);
+        c.gainEnergy(a, 90);
       }
     }
     const low = [...c.allies(12)].sort((a, b) => a.hp / a.attributes.MaxHp - b.hp / b.attributes.MaxHp)[0];
-    if (low) c.heal(low, Math.round(c.stat * 1.2));
+    if (low) c.heal(low, Math.round(c.stat * 1.0));
     if (c.rank >= 3) {
-      const scale = c.rank >= 4 ? 0.55 : 0.45;
-      const explode = c.rank >= 5 ? 1.8 : 0;
+      const scale = c.rank >= 4 ? 0.44 : 0.38;
+      const explode = c.rank >= 5 ? 1.1 : 0;
       c.spawnSummon("skeleton", scale, 6, { explodeRatio: explode, tauntAll: true });
       c.spawnSummon("skeleton", scale, 6, { explodeRatio: explode, tauntAll: true });
     }
@@ -1970,41 +2089,41 @@ const handlers: Record<string, SkillHandler> = {
     const count = c.rank >= 3 ? 4 : 2;
     const list = c.foes(10).slice(0, count);
     const ids = list.map((v) => v.id);
-    const share = c.rank >= 4 ? 0.42 : 0.35;
+    const share = c.rank >= 4 ? 0.34 : 0.28;
     let totalHeal = 0;
     for (const v of list) {
       const r = c.strike(v, c.raw);
       totalHeal += r.loss;
-      c.applyDebuff(v, "slow", 4, 0.3);
+      c.applyDebuff(v, "slow", 4, 0.28);
       if (c.rank >= 3) {
         v.shackleIds = ids.filter((id) => id !== v.id);
         v.shackleTime = 4;
         v.shackleRatio = share;
       }
-      if (c.rank >= 5) c.control(v, 1.2, "stun");
+      if (c.rank >= 5) c.control(v, 1.0, "stun");
     }
     if (c.rank >= 5 && totalHeal > 0) {
-      for (const a of c.allies(12)) c.heal(a, Math.round(a.attributes.MaxHp * 0.2));
+      for (const a of c.allies(12)) c.heal(a, Math.round(a.attributes.MaxHp * 0.14));
     }
   },
   undead_calamity(c) {
     for (const v of c.foes(14)) {
-      c.strike(v, c.raw, { ignoreDefRatio: c.rank >= 5 ? 0.45 : 0 });
+      c.strike(v, c.raw, { ignoreDefRatio: c.rank >= 5 ? 0.28 : 0 });
       if (c.rank >= 3) {
-        c.silence(v, 2.0);
-        c.control(v, 2.0, "stun");
+        c.silence(v, 1.3);
+        c.control(v, 1.3, "stun");
         v.barrier = 0;
-        c.drainEnergy(v, 150);
+        c.drainEnergy(v, 100);
       }
       if (c.rank >= 5 && v.hp === 0) {
         for (const a of c.allies(14)) {
-          c.applyBuff(a, "atk", 6, 0.25);
-          c.heal(a, Math.round(a.attributes.MaxHp * 0.25));
+          c.applyBuff(a, "atk", 6, 0.2);
+          c.heal(a, Math.round(a.attributes.MaxHp * 0.18));
         }
       }
     }
     if (c.rank >= 5) {
-      c.spawnSummon("nightmare_dragon", 0.75, 8, { kind: "nightmare_dragon" });
+      c.spawnSummon("nightmare_dragon", 0.6, 7, { kind: "nightmare_dragon" });
     }
   },
 
