@@ -242,6 +242,20 @@ export interface Event {
   actionId: number;
   projectileId: number;
 }
+export interface PostBattleHealTarget {
+  id: "hero" | "princess";
+  before: number;
+  after: number;
+  maxHp: number;
+  gain: number;
+  potential: number;
+  alive: boolean;
+}
+export interface PostBattleHealSummary {
+  ratio: number;
+  targets: PostBattleHealTarget[];
+  totalGain: number;
+}
 export interface RecordEntry {
   floor: number;
   ticks: number;
@@ -249,6 +263,7 @@ export interface RecordEntry {
   result: "victory";
   gold: number;
   contributions: ({ id: string } & Contribution)[];
+  postBattleHeal?: PostBattleHealSummary;
 }
 export interface Run {
   floor: number;

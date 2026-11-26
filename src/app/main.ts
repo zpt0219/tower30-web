@@ -17,7 +17,7 @@ import {
 import { humanXpForLevel } from "../core/projections";
 import type { Attributes, Gear, Config } from "../core/config";
 import { editorProjectSchema } from "../core/project";
-import type { Command } from "../core/model";
+import type { Command, PostBattleHealSummary } from "../core/model";
 import {
   readSaves,
   writeSave,
@@ -51,6 +51,14 @@ let preserveFloorScroll:number|null=null;
 let partyFilter:"all"|"trained"|"rankable"|"high"|"tank"|"dps"|"healer"="all";
 let partySort:"default"|"level"|"rank"="default";
 let pinnacleActive=false;
+let recentPostHeal: {
+  floor: number;
+  ratio: number;
+  targets: Record<
+    string,
+    { before: number; after: number; maxHp: number; gain: number }
+  >;
+} | null = null;
 let eventKindFilter="all", eventActorFilter="";
 let page = "tower",
   selectedFloor = 1,
@@ -175,8 +183,13 @@ function portrait(id: string) {
     ? `<div class="portrait ${isHuman(id) ? "human" : ""} ${config.Species.find(s=>s.Id===id)?.SpriteLayout === "single" ? "portrait-single" : ""}" style="background-image:url('${esc(spriteSource(id))}')" aria-hidden="true"></div>`
     : `<div class="portrait rune" aria-hidden="true">${esc(name(id).slice(0, 1))}</div>`;
 }
-function bar(hp: number, max: number, cls = "health") {
-  return `<div class="bar ${cls}"><i style="width:${Math.max(0, Math.min(100, (hp / max) * 100))}%"></i></div>`;
+function bar(hp: number, max: number, cls = "health", fromHp?: number) {
+  const pct = Math.max(0, Math.min(100, (hp / max) * 100));
+  if (fromHp !== undefined && fromHp < hp && max > 0) {
+    const fromPct = Math.max(0, Math.min(100, (fromHp / max) * 100));
+    return `<div class="bar ${cls} healed-bar" style="--from-pct:${fromPct}%"><i style="width:${pct}%"></i></div>`;
+  }
+  return `<div class="bar ${cls}"><i style="width:${pct}%"></i></div>`;
 }
 function attributes(a: Attributes, comparison?: Attributes) {
   return `<dl class="attributes">${Object.entries(attrNames)
@@ -197,10 +210,11 @@ function bonuses(g: Gear) {
 }
 function memberCard(m: Snapshot["members"][number], compact = false) {
   const spTier = config.Rules.Species[m.id]?.Tier;
+  const recentHeal = recentPostHeal?.targets[m.id];
   const autoSummary = m.profile.AutoSkills?.length
     ? m.profile.AutoSkills.map(skill).join(" / ")
     : skill(m.profile.Auto);
-  return `<article class="member-card ${m.hp === 0 ? "fallen" : ""}"><div class="member-top">${portrait(m.id)}<div><h3>${name(m.id)} <small>Lv.${m.level}</small></h3><p>${isHuman(m.id) ? roleNames[m.profile.Role] : `${spTier ? `[${spTier}] ` : ""}${"★".repeat(m.rank)} · ${config.Rules.Species[m.id]!.PrimaryRole}`}</p></div></div><div class="metric"><span>生命</span><b>${m.hp} / ${m.attributes.MaxHp}</b></div>${bar(m.hp, m.attributes.MaxHp)}<div class="metric energy-text"><span>能量</span><b>${Math.floor(m.energy)} / 1000</b></div>${bar(m.energy, 1000, "energy")}${
+  return `<article class="member-card ${m.hp === 0 ? "fallen" : ""}"><div class="member-top">${portrait(m.id)}<div><h3>${name(m.id)} <small>Lv.${m.level}</small></h3><p>${isHuman(m.id) ? roleNames[m.profile.Role] : `${spTier ? `[${spTier}] ` : ""}${"★".repeat(m.rank)} · ${config.Rules.Species[m.id]!.PrimaryRole}`}</p></div></div><div class="metric"><span>生命</span><b>${m.hp} / ${m.attributes.MaxHp}${recentHeal ? ` <em class="heal-gain-badge" title="公主战后守望回复：${recentHeal.before} → ${recentHeal.after}">+${recentHeal.gain}</em>` : ""}</b></div>${bar(m.hp, m.attributes.MaxHp, "health", recentHeal?.before)}<div class="metric energy-text"><span>能量</span><b>${Math.floor(m.energy)} / 1000</b></div>${bar(m.energy, 1000, "energy")}${
     compact
       ? ""
       : `<p class="small">自动：${esc(autoSummary)} · 大招：${esc(skill(m.profile.Ultimate))}</p>${button(
@@ -262,10 +276,52 @@ function send(c: Command) {
     return;
   }
   if (c.type === "begin" || c.type === "start") {
+    recentPostHeal = null;
     page = "battle";
     paused = c.type === "begin";
     visualSeconds=0;lastTime=0;
     clock.reset();
+  }
+  if (
+    c.type === "rest" ||
+    c.type === "item" ||
+    c.type === "retry" ||
+    c.type === "withdraw"
+  ) {
+    recentPostHeal = null;
+  }
+  let finishToast: string | null = null;
+  if (c.type === "finish") {
+    const settled = snap.records[snap.records.length - 1]?.postBattleHeal;
+    if (settled) {
+      const targets: Record<
+        string,
+        { before: number; after: number; maxHp: number; gain: number }
+      > = {};
+      for (const t of settled.targets) {
+        if (t.gain > 0) {
+          targets[t.id] = {
+            before: t.before,
+            after: t.after,
+            maxHp: t.maxHp,
+            gain: t.gain,
+          };
+        }
+      }
+      recentPostHeal =
+        Object.keys(targets).length > 0
+          ? { floor: Math.max(1, snap.floor - 1), ratio: settled.ratio, targets }
+          : null;
+      const healedParts = settled.targets
+        .filter((t) => t.gain > 0)
+        .map((t) => `${rawName(t.id)} +${t.gain}`);
+      finishToast =
+        healedParts.length > 0
+          ? `✦ 公主「战后守望」回复：${healedParts.join(" · ")}`
+          : `✦ 公主「战后守望」生效：人类生命均已满（+0）`;
+    } else {
+      recentPostHeal = null;
+    }
   }
   if(c.type==="finish"&&snap.completed)showClearedFloor=false;
   if (c.type === "finish" || c.type === "retry") {
@@ -274,6 +330,7 @@ function send(c: Command) {
     selectedFloor = Math.min(snap.floor, config.Floors.length);
   }
   render();
+  if (finishToast) toast(finishToast);
   queueSave();
 }
 function saveTest(active: boolean) {
@@ -692,7 +749,7 @@ function towerPage() {
     return spProfile
       ? `<div class="enemy-entry">${portrait(g.Species)}<div><h3>${name(g.Species)} <small>×${g.Count}</small></h3><p>${spRule?.Tier ? `[${spRule.Tier}] · ` : ""}Lv.${g.Level} · ${g.Rank}阶 · ${roleNames[spProfile.Role] ?? spProfile.Role}</p><p class="small">${esc(spProfile.AutoDescription || skill(spProfile.Auto))}</p></div></div>`
       : `<div class="enemy-entry">${portrait(g.Species)}<div><h3>${name(g.Species)} <small>×${g.Count}</small></h3><p>Lv.${g.Level} · ${g.Rank}阶 · 已删除怪兽</p><p class="small">该怪兽已从物种库移除，请在工作台关卡页替换或删除此敌组。</p></div></div>`;
-  }).join("")}</div></section><section class="rewards"><div class="section-caption">首次胜利奖励</div><strong class="reward-gold">◈ ${e.Gold} <small>金币</small></strong><p>击败敌人后获得魂魄、经验药水与战利品</p><p class="small">首次收集消耗1魂魄 · 新伙伴半血加入</p></section></div><div class="hint"><span>✧</span><p>${esc(e.Hint)}</p></div><div class="section-caption">我的队伍 <span>${snap.members.length} 位伙伴 · 最多5首发 ${sortedParty.length > 8 ? button(showAllTowerParty ? "仅看主力 (8)" : `展开全部 (${sortedParty.length})`, () => { showAllTowerParty = !showAllTowerParty; render(); }, "text-button") : ""}</span></div><div class="party-preview">${visibleParty.map((m) => `<div>${portrait(m.id)}<div><b>${name(m.id)} <small>Lv.${m.level}${!isHuman(m.id) ? `·${m.rank}阶` : ""}</small></b><p>${m.hp} / ${m.attributes.MaxHp}</p>${bar(m.hp, m.attributes.MaxHp)}</div></div>`).join("")}</div></div><div class="page-actions">${snap.completed?button("返回通关页",()=>{showClearedFloor=false;render();})+button("终焉殿堂 →",startPinnacleTrial,"subtle"):""}<div class="small">${selectedFloor > snap.playableFloors ? "当前楼层尚未开放。" : cleared ? "已通关楼层不能重复领取奖励。" : brokenFloor ? "该关卡包含已删除怪兽，请在工作台关卡页修复后再挑战。" : "进入后先选首发，再开始交战。生命与能量跨战保留。"}</div>${button(cleared ? "已通过本层" : brokenFloor ? "需在工作台修复" : !supported ? "后续版本开放" : !current ? "请先通过前层" : "准备挑战 →", () => send({ type: "begin" }), "primary large", !current || !supported || cleared || brokenFloor)}</div></section></div>`;
+  }).join("")}</div></section><section class="rewards"><div class="section-caption">首次胜利奖励</div><strong class="reward-gold">◈ ${e.Gold} <small>金币</small></strong><p>击败敌人后获得魂魄、经验药水与战利品</p><p class="small">首次收集消耗1魂魄 · 新伙伴满血零能量加入</p></section></div><div class="hint"><span>✧</span><p>${esc(e.Hint)}</p></div><div class="section-caption">我的队伍 <span>${snap.members.length} 位伙伴 · 最多5首发 ${sortedParty.length > 8 ? button(showAllTowerParty ? "仅看主力 (8)" : `展开全部 (${sortedParty.length})`, () => { showAllTowerParty = !showAllTowerParty; render(); }, "text-button") : ""}</span></div><div class="party-preview">${visibleParty.map((m) => { const recentHeal = recentPostHeal?.targets[m.id]; return `<div class="party-preview-item ${m.hp === 0 ? "fallen" : ""}">${portrait(m.id)}<div class="party-preview-body"><b>${name(m.id)} <small>Lv.${m.level}${!isHuman(m.id) ? `·${m.rank}阶` : ""}</small></b><p class="preview-stat"><span>生命</span><b>${m.hp} / ${m.attributes.MaxHp}${recentHeal ? ` <em class="heal-gain-badge" title="公主战后守望回复：${recentHeal.before} → ${recentHeal.after}">+${recentHeal.gain}</em>` : ""}</b></p>${bar(m.hp, m.attributes.MaxHp, "health", recentHeal?.before)}<p class="preview-stat energy-text"><span>能量</span><b>${Math.floor(m.energy)} / 1000</b></p>${bar(m.energy, 1000, "energy")}</div></div>`; }).join("")}</div></div><div class="page-actions">${snap.completed?button("返回通关页",()=>{showClearedFloor=false;render();})+button("终焉殿堂 →",startPinnacleTrial,"subtle"):""}<div class="small">${selectedFloor > snap.playableFloors ? "当前楼层尚未开放。" : cleared ? "已通关楼层不能重复领取奖励。" : brokenFloor ? "该关卡包含已删除怪兽，请在工作台关卡页修复后再挑战。" : "进入后先选首发，再开始交战。生命与能量跨战保留。"}</div>${button(cleared ? "已通过本层" : brokenFloor ? "需在工作台修复" : !supported ? "后续版本开放" : !current ? "请先通过前层" : "准备挑战 →", () => send({ type: "begin" }), "primary large", !current || !supported || cleared || brokenFloor)}</div></section></div>`;
 }
 function partyPage() {
   const canRank = (m: Snapshot["members"][number]) =>
@@ -821,7 +878,7 @@ function trainingPanel(m: Snapshot["members"][number]) {
 }
 function equipmentPage() {
   const m = snap.members.find((m) => m.id === selectedMember)!;
-  return `<div class="equipment-layout"><section><div class="character-heading">${portrait(m.id)}<div><h2>${name(m.id)} <small>Lv.${m.level}</small></h2><p>生命 ${m.hp} / ${m.attributes.MaxHp}</p></div>${button(
+  return `<div class="equipment-layout"><section><div class="character-heading">${portrait(m.id)}<div class="character-heading-info"><h2>${name(m.id)} <small>Lv.${m.level}</small></h2><div class="character-vitals"><p class="vital-row"><span>生命</span><b>${m.hp} / ${m.attributes.MaxHp}</b></p>${bar(m.hp, m.attributes.MaxHp)}<p class="vital-row energy-text"><span>能量</span><b>${Math.floor(m.energy)} / 1000</b></p>${bar(m.energy, 1000, "energy")}</div></div>${button(
     "切换角色",
     () => {
       selectedMember = m.id === "hero" ? "princess" : "hero";
@@ -1093,7 +1150,7 @@ function itemDialog(item: "herb" | "revive") {
     snap.members
       .map(
         (m) =>
-          `<article class="item-target"><div><h3>${name(m.id)}</h3><p>${m.hp} / ${m.attributes.MaxHp} → 实际恢复 ${m.itemRecovery[item]}</p></div><button data-member="${m.id}" ${!m.itemRecovery[item] ? "disabled" : ""}>使用${itemNames[item]}</button></article>`,
+          `<article class="item-target"><div class="item-target-info"><h3>${name(m.id)}</h3><p>生命 ${m.hp} / ${m.attributes.MaxHp} → 实际恢复 ${m.itemRecovery[item]}</p>${bar(m.hp, m.attributes.MaxHp)}<p class="small energy-text">能量 ${Math.floor(m.energy)} / 1000${item === "revive" && m.hp === 0 ? "（复活后归零）" : ""}</p>${bar(m.energy, 1000, "energy")}</div><button data-member="${m.id}" ${!m.itemRecovery[item] ? "disabled" : ""}>使用${itemNames[item]}</button></article>`,
       )
       .join(""),
   );
@@ -1111,7 +1168,7 @@ function itemDialog(item: "herb" | "revive") {
 }
 function innPage() {
   const need = snap.members.some((m) => m.restRecovery > 0);
-  return `<div class="inn-hero"><div class="moon" aria-hidden="true">☾</div><div><p class="eyebrow">A MOMENT OF REST</p><h2>在林间，歇一歇。</h2><p>恢复全队生命，复活倒下的伙伴。<br>存活者保留能量；倒下者复活后能量为0。</p></div><div class="inn-price"><small>本次住宿</small><b>◈ ${snap.innPrice}</b><span>余额 ${snap.gold} 金币</span></div></div><div class="section-caption">恢复预览 <span>确认后才扣费</span></div><div class="rest-list">${snap.members.map((m) => `<article>${portrait(m.id)}<div><h3>${name(m.id)}</h3><p>${m.hp} → ${m.attributes.MaxHp} <span class="delta">+${m.restRecovery}</span></p><p class="small">能量 ${Math.floor(m.energy)} → ${m.hp > 0 ? Math.floor(m.energy) : 0}</p></div><span class="tag">${m.hp === 0 ? "复活" : m.restRecovery > 0 ? "恢复生命" : "生命已满"}</span></article>`).join("")}</div><div class="page-actions"><p>${need ? (snap.gold < snap.innPrice ? "金币不足，可以出售多余战利品。" : "过层、Boss与通关都不会免费恢复。") : "全队生命已满，无需支付住宿费用。"}</p>${command({ type: "rest" }, "确认住宿", `支付${snap.innPrice}金币，为全队恢复生命并复活倒下伙伴。`, "primary large", !need || snap.gold < snap.innPrice)}</div>`;
+  return `<div class="inn-hero"><div class="moon" aria-hidden="true">☾</div><div><p class="eyebrow">A MOMENT OF REST</p><h2>在林间，歇一歇。</h2><p>恢复全队生命，复活倒下的伙伴。<br>存活者保留能量；倒下者复活后能量为0。</p></div><div class="inn-price"><small>本次住宿</small><b>◈ ${snap.innPrice}</b><span>余额 ${snap.gold} 金币</span></div></div><div class="section-caption">恢复预览 <span>确认后才扣费</span></div><div class="rest-list">${snap.members.map((m) => `<article>${portrait(m.id)}<div class="rest-vitals"><h3>${name(m.id)}</h3><p>生命 ${m.hp} → ${m.attributes.MaxHp} <span class="delta">+${m.restRecovery}</span></p>${bar(m.hp, m.attributes.MaxHp)}<p class="small energy-text">能量 ${Math.floor(m.energy)} → ${m.hp > 0 ? Math.floor(m.energy) : 0} / 1000</p>${bar(m.energy, 1000, "energy")}</div><span class="tag">${m.hp === 0 ? "复活" : m.restRecovery > 0 ? "恢复生命" : "生命已满"}</span></article>`).join("")}</div><div class="page-actions"><p>${need ? (snap.gold < snap.innPrice ? "金币不足，可以出售多余战利品。" : "过层、Boss与通关都不会免费恢复。") : "全队生命已满，无需支付住宿费用。"}</p>${command({ type: "rest" }, "确认住宿", `支付${snap.innPrice}金币，为全队恢复生命并复活倒下伙伴。`, "primary large", !need || snap.gold < snap.innPrice)}</div>`;
 }
 function codexPage() {
   return `<div class="section-intro"><p>${config.Species.length}个物种的当前属性与成长资料。图鉴中的存在不代表本版已经开放获取。</p><label class="search">查找物种 <input id="codex-search" value="${esc(codexFilter)}" placeholder="名称 / 定位" aria-label="查找物种"></label></div><div id="codex-list" class="cards-grid codex-grid">${codexCards()}</div>`;
@@ -1136,8 +1193,20 @@ function codexCards() {
       .join("") || '<p class="empty">没有找到符合条件的物种。</p>'
   );
 }
+function recordPostHealLine(summary?: PostBattleHealSummary) {
+  if (!summary) return "";
+  const pct = Math.round(summary.ratio * 100);
+  const parts = summary.targets.map((t) =>
+    !t.alive
+      ? `${name(t.id)} 已倒下`
+      : t.gain > 0
+        ? `${name(t.id)} ${t.before}→${t.after} <b class="record-heal-gain">+${t.gain}</b>`
+        : `${name(t.id)} ${t.after}/${t.maxHp} (+0)`,
+  );
+  return `<p class="record-post-heal">✦ 公主战后守望（${pct}%）：${parts.join(" · ")}</p>`;
+}
 function recordsPage() {
-  return `<div class="section-intro"><p>仅记录实际胜利并确认的楼层；独立Play不计入正式通关。</p><span class="tag">${snap.records.length} 层实际通过</span></div>${snap.records.length ? snap.records.map((r) => `<article class="info-card"><div class="card-heading"><h3>第${r.floor}层 · ${config.Encounters.find((e) => e.Id === config.Floors[r.floor - 1]!.Encounter)!.Title}</h3><span class="tag">胜利 · ${(r.seconds??r.ticks*.05).toFixed(2)}秒</span></div><p>金币 +${r.gold} · 奖励已结算</p>${contributions(r.contributions)}${button("查看行动明细",()=>recordDetails(r),"subtle")}</article>`).join("") : '<div class="empty"><span>✧</span><h2>第一场胜利，尚在前方。</h2><p>从试炼之塔开始，战斗结果会记在这里。</p></div>'}`;
+  return `<div class="section-intro"><p>仅记录实际胜利并确认的楼层；独立Play不计入正式通关。</p><span class="tag">${snap.records.length} 层实际通过</span></div>${snap.records.length ? snap.records.map((r) => `<article class="info-card"><div class="card-heading"><h3>第${r.floor}层 · ${config.Encounters.find((e) => e.Id === config.Floors[r.floor - 1]!.Encounter)!.Title}</h3><span class="tag">胜利 · ${(r.seconds??r.ticks*.05).toFixed(2)}秒</span></div><p>金币 +${r.gold} · 奖励已结算</p>${recordPostHealLine(r.postBattleHeal)}${contributions(r.contributions)}${button("查看行动明细",()=>recordDetails(r),"subtle")}</article>`).join("") : '<div class="empty"><span>✧</span><h2>第一场胜利，尚在前方。</h2><p>从试炼之塔开始，战斗结果会记在这里。</p></div>'}`;
 }
 function recordDetails(r:Snapshot["records"][number]) {
   dialog(`第${r.floor}层 · 行动明细`,`<p>能量为实际获得量；大招、暴击、闪避和受打断次数由战斗核心记录。</p><div class="table-scroll"><table><thead><tr><th>伙伴</th><th>出手回能</th><th>受击回能</th><th>击杀回能</th><th>大招</th><th>暴击</th><th>闪避</th><th>受打断</th><th>硬直</th></tr></thead><tbody>${r.contributions.map(u=>`<tr><th>${name(u.id)}</th><td>${Math.floor(u.attackEnergy)}</td><td>${Math.floor(u.hurtEnergy)}</td><td>${Math.floor(u.killEnergy)}</td><td>${u.ultimates}</td><td>${u.criticals}</td><td>${u.dodges}</td><td>${u.interrupts}</td><td>${u.staggers}</td></tr>`).join("")}</tbody></table></div>`,d=>d.classList.add("record-detail-dialog"));
@@ -1154,6 +1223,7 @@ function resetIncompatibleSave() {
     () => {
       engine = new TowerEngine(config);
       normalEngine = engine;
+      recentPostHeal = null;
       saveHold = false;
       storageFailed = false;
       damagedSave = null;
@@ -1216,6 +1286,7 @@ function settingsPage() {
         "当前本机进度会被新试跑替换。请确认已导出需要保留的存档。",
         () => {
           engine = new TowerEngine(config, seed);
+          recentPostHeal = null;
           saveHold = false;
           storageFailed = false;
           damagedSave = null;
@@ -1263,6 +1334,7 @@ async function importSave(file: File) {
       `将替换为第${s.floor}层、${s.gold}金币的试跑。导入后战斗保持暂停。`,
       () => {
         pinnacleActive = false;
+        recentPostHeal = null;
         engine = restored;
         saveHold = false;
         refresh();
@@ -1332,7 +1404,7 @@ function battlePage() {
     .filter((u) => !u.enemy)
     .map((u) =>
       button(
-        `<div class="battle-unit-top">${portrait(u.kind)}<div><b>${name(u.id)} <small>${isHuman(u.id) ? `Lv.${snap.members.find((m) => m.id === u.id)?.level ?? 1}` : `${u.rank}阶`}</small></b><span id="unit-status-${u.id}">自动交战</span></div></div><div class="metric"><span>HP</span><b id="unit-hp-${u.id}">${u.hp}</b></div><div class="bar health"><i id="unit-health-${u.id}"></i></div><div class="bar energy"><i id="unit-energy-${u.id}"></i></div><div class="ult-caption" id="unit-ult-${u.id}">蓄能中</div>`,
+        `<div class="battle-unit-top">${portrait(u.kind)}<div><b>${name(u.id)} <small>${isHuman(u.id) ? `Lv.${snap.members.find((m) => m.id === u.id)?.level ?? 1}` : `${u.rank}阶`}</small></b><span id="unit-status-${u.id}">自动交战</span></div></div><div class="metric"><span>HP</span><b id="unit-hp-${u.id}">${u.hp} / ${u.attributes.MaxHp}</b></div><div class="bar health"><i id="unit-health-${u.id}"></i></div><div class="metric energy-metric"><span>能量</span><b id="unit-en-${u.id}">${Math.floor(u.energy)} / 1000</b></div><div class="bar energy"><i id="unit-energy-${u.id}"></i></div><div class="ult-caption" id="unit-ult-${u.id}">蓄能中</div>`,
         () => send({ type: "ultimate", id: u.id }),
         "battle-unit",
         false,
@@ -1342,7 +1414,7 @@ function battlePage() {
     .join("")}${sortedReserveMembers
     .map((m) =>
       button(
-        `${portrait(m.id)}<b>${name(m.id)} <small>Lv.${m.level}</small></b><span>${b.started ? "点击补人" : "等待出场"}</span>`,
+        `${portrait(m.id)}<b>${name(m.id)} <small>Lv.${m.level}</small></b><small class="reserve-vitals"><span>HP ${m.hp}/${m.attributes.MaxHp}</span> · <span class="reserve-energy">能 ${Math.floor(m.energy)}</span></small><span>${b.started ? "点击补人" : "等待出场"}</span>`,
         () => send({ type: "reinforce", id: m.id }),
         "battle-unit reserve",
         !b.started || m.id === "hero" || m.hp <= 0 || b.tickets < 1 || b.units.filter(u=>!u.enemy&&u.hp>0).length>=10,
@@ -1368,6 +1440,20 @@ function battlePage() {
     !b.started || !!b.result,
   )}<span id="frame-metrics">逻辑60Hz</span><span>tick <b id="debug-tick">${snap.tick}</b> · seed ${snap.seed}</span><label>事件类型<select id="event-kind" aria-label="事件类型">${[["all","全部事件"],["hit","命中"],["heal","治疗"],["ward","护盾"],["charge","大招吟唱"],["cancel","动作打断"],["control","控制"],["launch","弹道发射"]].map(([v,l])=>`<option value="${v}" ${eventKindFilter===v?"selected":""}>${l}</option>`).join("")}</select></label><label>角色 / 目标<input id="event-actor" aria-label="事件角色或目标" placeholder="名称或ID" maxlength="100" value="${esc(eventActorFilter)}"></label><span class="event-window">最近64条事件 · 暂停可查看</span><code id="debug-events" role="log"></code></div></details>`;
 }
+function postBattleHealBox(summary: PostBattleHealSummary) {
+  const pct = Math.round(summary.ratio * 100);
+  const items = summary.targets
+    .map((t) => {
+      const detail = !t.alive
+        ? `<span class="post-heal-muted">已倒下 · 未回复</span>`
+        : t.gain > 0
+          ? `<span class="post-heal-nums">${t.before} → <b>${t.after}</b> / ${t.maxHp}</span><span class="post-heal-badge">+${t.gain}${t.after >= t.maxHp && t.gain < t.potential ? " 满" : ""}</span>`
+          : `<span class="post-heal-nums">${t.after} / ${t.maxHp}</span><span class="post-heal-muted">已满 (+0)</span>`;
+      return `<div class="post-heal-row"><b>${name(t.id)}</b>${detail}</div>`;
+    })
+    .join("");
+  return `<div class="post-heal-card" role="region" aria-label="公主战后守望回复明细"><div class="post-heal-head"><span>✦ 公主 · 战后守望</span><small>存活人类 +${pct}% 最大生命</small></div><div class="post-heal-list">${items}</div></div>`;
+}
 function resultOverlay() {
   const b = snap.battle!,
     win = b.result === "victory",
@@ -1378,13 +1464,14 @@ function resultOverlay() {
     return `<div class="result-overlay"><div class="result-card"><p class="eyebrow">PINNACLE PANTHEON · 终焉殿堂</p><h2>${win ? "终焉殿堂制霸 · 万魔臣服！" : b.result === "loss" ? "万魔深渊尚未攻克" : "已撤回终焉殿堂"}</h2><p>终焉殿堂 · ${b.seconds.toFixed(3)}秒 · 五位 5 阶传说同台终极试炼</p>${contributions(b.units.filter((u) => !u.enemy))}<div class="button-row">${button("返回百层通关殿堂", exitPinnacleTrial, "primary")}${button("再次挑战终焉殿堂", startPinnacleTrial)}${button("导出殿堂记录", exportSave)}</div></div></div>`;
   if (snap.mode === "playtest")
     return `<div class="result-overlay"><div class="result-card"><p class="eyebrow">PLAYTEST RESULT · ${snap.configHash}</p><h2>${win ? "测试胜利" : b.result === "loss" ? "测试失败" : "测试已撤回"}</h2><p>第${snap.floor}关 · ${b.seconds.toFixed(3)}秒 · 独立测试，不发放奖励或推进正式进度</p>${contributions(b.units.filter((u) => !u.enemy))}<p>${snap.skippedFeatures.length ? `本次停用了${snap.skippedFeatures.length}项未迁移功能。` : "本次使用的技能均已实现。"}</p><div class="button-row">${button("返回编辑", openEditor, "primary")}${button("重新 Play", () => startPlaytest(config, snap.playtest!))}${button("导出测试记录", exportSave)}</div></div></div>`;
-  const princessAlive = b.units.some((u) => !u.enemy && u.id === "princess" && u.hp > 0);
-  const postHealRatio = snap.postBattleHumanHealRatio ?? 0;
-  const postHealHint =
-    postHealRatio > 0 && princessAlive
-      ? `战后公主守望将为存活的两位人类回复 ${Math.round(postHealRatio * 100)}% 最大生命；其余伤势与魔兽生命不免费恢复；`
+  const postHealPreview = win ? snap.postBattleHealPreview : undefined;
+  const princessParticipated = b.units.some((u) => !u.enemy && u.id === "princess");
+  const postHealHint = postHealPreview
+    ? "其余伤势与魔兽生命不免费恢复；"
+    : princessParticipated
+      ? "公主已倒下，未触发战后守望；生命不恢复；"
       : "生命不恢复；";
-  return `<div class="result-overlay"><div class="result-card"><p class="eyebrow">${win ? "FLOOR CLEARED" : "TRIAL PAUSED"}</p><h2>${win ? (finalWin ? `${esc(curTitle)}已击败` : "赢下这一战。") : b.result === "loss" ? "队伍暂时倒下。" : "已撤回战斗。"}</h2><p>第${snap.floor}层 · ${b.seconds.toFixed(3)}秒${win ? ` · 通关金币 +${config.Encounters.find((e) => e.Id === config.Floors[snap.floor - 1]!.Encounter)!.Gold}` : " · 未发放奖励"}</p>${contributions(b.units.filter((u) => !u.enemy).map((u) => ({ id: u.id, damage: u.damage, healing: u.healing, absorbed: u.absorbed })))}${win ? `<p>魂魄、药水与首次收集已按规则结算。<br>${postHealHint}${finalWin ? `确认后领取金币并记录${totalFloors}层通关。` : "确认后领取金币并进入下一层。"}</p>${command({ type: "finish" }, finalWin ? "确认通关 · 查看记录" : "确认战果 · 返回整备", undefined, "primary large")}` : `<p>返回该层战前检查点；战前已确认的交易保留。</p>${command({ type: "retry" }, "返回战前整备", undefined, "primary large")}`}</div></div>`;
+  return `<div class="result-overlay"><div class="result-card"><p class="eyebrow">${win ? "FLOOR CLEARED" : "TRIAL PAUSED"}</p><h2>${win ? (finalWin ? `${esc(curTitle)}已击败` : "赢下这一战。") : b.result === "loss" ? "队伍暂时倒下。" : "已撤回战斗。"}</h2><p>第${snap.floor}层 · ${b.seconds.toFixed(3)}秒${win ? ` · 通关金币 +${config.Encounters.find((e) => e.Id === config.Floors[snap.floor - 1]!.Encounter)!.Gold}` : " · 未发放奖励"}</p>${contributions(b.units.filter((u) => !u.enemy).map((u) => ({ id: u.id, damage: u.damage, healing: u.healing, absorbed: u.absorbed })))}${win ? `<div class="result-summary-note">${postHealPreview ? postBattleHealBox(postHealPreview) : ""}<p>魂魄、药水与首次收集已按规则结算。${postHealHint}${finalWin ? `确认后领取金币并记录${totalFloors}层通关。` : "确认后领取金币并进入下一层。"}</p></div>${command({ type: "finish" }, finalWin ? "确认通关 · 查看记录" : "确认战果 · 返回整备", undefined, "primary large")}` : `<p>返回该层战前检查点；战前已确认的交易保留。</p>${command({ type: "retry" }, "返回战前整备", undefined, "primary large")}`}</div></div>`;
 }
 function togglePause() {
   if (!snap.battle?.started || snap.battle.result) return;
@@ -1411,6 +1498,7 @@ function updateBattleHud() {
   if (tickets) tickets.textContent = String(b.tickets);
   for (const u of b.units.filter((u) => !u.enemy)) {
     const hp = document.getElementById(`unit-hp-${u.id}`),
+      en = document.getElementById(`unit-en-${u.id}`),
       health = document.getElementById(`unit-health-${u.id}`),
       energy = document.getElementById(`unit-energy-${u.id}`),
       ult = document.getElementById(`unit-ult-${u.id}`),
@@ -1419,6 +1507,7 @@ function updateBattleHud() {
         `[data-unit="${u.id}"]`,
       );
     if (hp) hp.textContent = `${u.hp} / ${u.attributes.MaxHp}`;
+    if (en) en.textContent = `${Math.floor(u.energy)} / 1000`;
     if (health) health.style.width = `${(u.hp / u.attributes.MaxHp) * 100}%`;
     if (energy) energy.style.width = `${(u.energy / 1000) * 100}%`;
     if (ult)
@@ -1428,7 +1517,7 @@ function updateBattleHud() {
           ? "已倒下"
           : u.energy >= 1000
             ? `释放 · ${skill(u.profile.Ultimate)}`
-            : `能量 ${Math.floor(u.energy)} / 1000`;
+            : `大招 · ${skill(u.profile.Ultimate)}`;
     if (status)
       status.textContent =
         u.action?.kind === "ultimate"

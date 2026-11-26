@@ -31,7 +31,10 @@ async function start(page: Page, togglePrincess = false) {
   });
   await startButton.click();
 }
-async function fastWin(page: Page) {
+async function fastWin(
+  page: Page,
+  beforeConfirm?: () => Promise<void>,
+) {
   if (await page.getByRole("button", { name: "1× 速度" }).isVisible()) {
     await page.getByRole("button", { name: "1× 速度" }).click();
     await page.getByRole("button", { name: "2× 速度" }).click();
@@ -39,6 +42,7 @@ async function fastWin(page: Page) {
   await expect(page.getByRole("heading", { name: "赢下这一战。" })).toBeVisible(
     { timeout: 20000 },
   );
+  if (beforeConfirm) await beforeConfirm();
   await page.getByRole("button", { name: "确认战果 · 返回整备" }).click();
 }
 async function screenshot(page: Page, name: string, project: string) {
@@ -56,9 +60,42 @@ test("真实前两层、战报、收集与刷新恢复", async ({ page }, info) 
   ).toBeVisible();
   await page.waitForTimeout(1800);
   await screenshot(page, "battle", info.project.name);
-  await fastWin(page);
+  await fastWin(page, async () => {
+    const healCard = page.locator(".post-heal-card");
+    await expect(healCard).toBeVisible();
+    await expect(healCard).toContainText("战后守望");
+    await expect(healCard).toContainText("主角");
+    await expect(healCard).toContainText("公主");
+    await screenshot(page, "victory-with-princess", info.project.name);
+  });
   await expect(page.getByRole("heading", { name: "蘑菇精初见" })).toBeVisible();
+  await expect(page.locator("#toast")).toContainText("战后守望");
   await expect(page.locator("#gold-counter")).toHaveText("305");
+  const slimePreview = page
+    .locator(".party-preview-item")
+    .filter({ hasText: "史莱姆" });
+  await expect(slimePreview).toContainText("生命");
+  await expect(slimePreview).toContainText("能量");
+  await expect(slimePreview).toContainText("0 / 1000");
+  const slimeHpMatch = (await slimePreview.textContent())!.match(/生命\s*(\d+)\s*\/\s*(\d+)/);
+  expect(slimeHpMatch).not.toBeNull();
+  expect(slimeHpMatch![1]).toBe(slimeHpMatch![2]);
+  await slimePreview.scrollIntoViewIfNeeded();
+  await screenshot(page, "tower-floor2", info.project.name);
+  await nav(page, "旅馆");
+  await expect(page.locator(".rest-list")).toContainText("能量");
+  await screenshot(page, "inn", info.project.name);
+  await nav(page, "行囊");
+  await page
+    .locator(".cards-grid .info-card")
+    .filter({ has: page.getByRole("heading", { name: "草药", exact: true }) })
+    .getByRole("button", { name: "选择使用目标" })
+    .click();
+  const targetDialog = page.getByRole("dialog");
+  await expect(targetDialog).toContainText("能量");
+  await expect(targetDialog).toContainText("0 / 1000");
+  await screenshot(page, "item-target", info.project.name);
+  await targetDialog.getByRole("button", { name: "关闭" }).click();
   await nav(page, "伙伴");
   await expect(page.getByRole("heading", { name: /史莱姆/ })).toBeVisible();
   await screenshot(page, "party", info.project.name);
@@ -79,6 +116,7 @@ test("真实前两层、战报、收集与刷新恢复", async ({ page }, info) 
   await nav(page, "战报");
   await expect(page.getByRole("heading", { name: /第1层/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: /第2层/ })).toBeVisible();
+  await expect(page.locator(".record-post-heal")).toHaveCount(2);
   await screenshot(page, "records", info.project.name);
   await expect(page.locator("#save-status")).toHaveText("已保存到本机");
   await page.reload();
@@ -113,6 +151,8 @@ test("购买数量、取消不扣钱、装备预览不改变状态、触控滑�
   await screenshot(page, "shop", info.project.name);
   await nav(page, "装备");
   await page.getByRole("button", { name: "主角装备", exact: true }).click();
+  await expect(page.locator(".character-heading")).toContainText("生命");
+  await expect(page.locator(".character-heading")).toContainText("能量");
   await screenshot(page, "equipment", info.project.name);
   await page
     .locator(".gear-slot")
@@ -378,4 +418,29 @@ test("行囊出售弹窗支持快捷数量选择、步进、滑块与全额确�
   await expect(dlg).toHaveCount(0);
   await expect(page.locator("#gold-counter")).toHaveText("196");
   await expect(herbCard).toContainText("×0");
+});
+test("不带公主出战胜利时不显示战后守望提示、徽章与战报条目", async ({
+  page,
+}, info) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: "准备挑战 →" }).click();
+  await page
+    .locator(".opening-options")
+    .getByRole("button", { name: "公主 ✓" })
+    .click();
+  await expect(
+    page.locator(".opening-options").getByRole("button", { name: "公主 加入" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "开始交战 →" }).click();
+  await fastWin(page, async () => {
+    await expect(page.locator(".post-heal-card")).toHaveCount(0);
+    await expect(page.locator(".result-card")).not.toContainText("战后守望");
+    await screenshot(page, "victory-no-princess", info.project.name);
+  });
+  await expect(page.getByRole("heading", { name: "蘑菇精初见" })).toBeVisible();
+  await expect(page.locator(".heal-gain-badge")).toHaveCount(0);
+  await expect(page.locator("#toast")).toHaveCount(0);
+  await nav(page, "战报");
+  await expect(page.getByRole("heading", { name: /第1层/ })).toBeVisible();
+  await expect(page.locator(".record-post-heal")).toHaveCount(0);
 });

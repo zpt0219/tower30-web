@@ -84,13 +84,14 @@ describe("真实战斗、奖励、重放", () => {
       true,
     );
   });
-  it("胜利后奖励只给一次，收集半血，跨战保留能量，两层正常预算可过", () => {
+  it("胜利后奖励只给一次，新收集满血零能量，跨战保留能量，两层正常预算可过", () => {
     const e = fighting();
     win(e);
     const before = e.getSnapshot();
     expect(before.items.xp_potion).toBe(2);
     const slime = before.members.find((m) => m.id === "slime")!;
-    expect(slime.hp).toBe(Math.ceil(slime.attributes.MaxHp / 2));
+    expect(slime.hp).toBe(slime.attributes.MaxHp);
+    expect(slime.energy).toBe(0);
     e.advance(500);
     expect(e.getSnapshot()).toEqual(before);
     expect(e.dispatch({ type: "finish" }).ok).toBe(true);
@@ -190,10 +191,11 @@ describe("经济与养成", () => {
     const s = e.getSnapshot(),
       hp = s.members.find((m) => m.id === "slime")!.hp;
     expect(e.dispatch({ type: "train", id: "slime" }).ok).toBe(true);
-    const trained = e.getSnapshot();
-    expect(trained.members.find((m) => m.id === "slime")!.hp).toBe(hp);
-    const spent = trained.members.find((m) => m.id === "slime")!.training
-      .refund;
+    const trained = e.getSnapshot(),
+      trainedSlime = trained.members.find((m) => m.id === "slime")!;
+    expect(trainedSlime.hp).toBe(hp);
+    expect(trainedSlime.attributes.MaxHp).toBeGreaterThan(hp);
+    const spent = trainedSlime.training.refund;
     expect(e.dispatch({ type: "refund", id: "slime" }).ok).toBe(true);
     expect(e.dispatch({ type: "refund", id: "slime" }).ok).toBe(false);
     const total = (s.items.xp_potion ?? 0) + 4 * (s.items.xp_potion_m ?? 0);
@@ -202,8 +204,12 @@ describe("经济与养成", () => {
         .available,
     ).toBe(total);
     expect(spent).toBeGreaterThan(0);
+    // 退还后史莱姆回到满血 1 级，再升级一次产生最大生命缺口后付费住宿恢复
+    expect(e.dispatch({ type: "train", id: "slime" }).ok).toBe(true);
     expect(e.dispatch({ type: "rest" }).ok).toBe(true);
     expect(e.getSnapshot().gold).toBe(s.gold - 35);
+    const restedSlime = e.getSnapshot().members.find((m) => m.id === "slime")!;
+    expect(restedSlime.hp).toBe(restedSlime.attributes.MaxHp);
   });
 });
 it("手动大招在真实蓄能后扣1000，记录命令并可重放", () => {
@@ -333,4 +339,54 @@ it("拒绝原型链名称充当商品ID，失败命令不能破坏金币或库�
   for (const id of ["constructor", "__proto__", "toString"])
     expect(e.dispatch({ type: "sell", id, quantity: 1 }).ok).toBe(false);
   expect(e.getSnapshot()).toEqual(before);
+});
+it("带公主存活胜利提供战后守望精确预览与战报记录；不带公主时完全不触发也不记录", () => {
+  const tough = structuredClone(raw);
+  tough.Encounters[0]!.Enemies[0]!.AttackScale = 1.35;
+  tough.Encounters[0]!.Enemies[0]!.Health = 1;
+  const cfg = validateConfig(tough, { allowUnknownEnemySpecies: true });
+
+  // 1) 带公主出战并存活：胜利预览与 finish 结算后的实际血量增益、战报记录严格一致
+  const withPrincess = new TowerEngine(cfg);
+  withPrincess.dispatch({ type: "begin" });
+  withPrincess.dispatch({ type: "start" });
+  win(withPrincess);
+  const victorySnap = withPrincess.getSnapshot();
+  expect(victorySnap.postBattleHealPreview).toBeDefined();
+  const preview = victorySnap.postBattleHealPreview!;
+  expect(preview.ratio).toBeCloseTo(0.18, 6);
+  expect(preview.ratio).toBeCloseTo(victorySnap.postBattleHumanHealRatio!, 6);
+  expect(preview.targets.map((t) => t.id)).toEqual(["hero", "princess"]);
+  const heroPreview = preview.targets.find((t) => t.id === "hero")!;
+  expect(heroPreview.before).toBe(
+    victorySnap.members.find((m) => m.id === "hero")!.hp,
+  );
+  expect(withPrincess.dispatch({ type: "finish" }).ok).toBe(true);
+  const afterWith = withPrincess.getSnapshot();
+  expect(afterWith.postBattleHealPreview).toBeUndefined();
+  expect(afterWith.members.find((m) => m.id === "hero")!.hp).toBe(
+    heroPreview.after,
+  );
+  expect(afterWith.records[0]!.postBattleHeal).toEqual(preview);
+
+  // 2) 取消公主首发（不带公主）：无预览、不回血、战报无 postBattleHeal
+  const withoutPrincess = new TowerEngine(cfg);
+  withoutPrincess.dispatch({ type: "begin" });
+  expect(withoutPrincess.dispatch({ type: "opening", id: "princess" }).ok).toBe(
+    true,
+  );
+  withoutPrincess.dispatch({ type: "start" });
+  win(withoutPrincess);
+  const soloVictory = withoutPrincess.getSnapshot();
+  expect(soloVictory.postBattleHealPreview).toBeUndefined();
+  const heroHpBeforeFinish = soloVictory.members.find((m) => m.id === "hero")!.hp;
+  expect(heroHpBeforeFinish).toBeLessThan(
+    soloVictory.members.find((m) => m.id === "hero")!.attributes.MaxHp,
+  );
+  expect(withoutPrincess.dispatch({ type: "finish" }).ok).toBe(true);
+  const afterSolo = withoutPrincess.getSnapshot();
+  expect(afterSolo.members.find((m) => m.id === "hero")!.hp).toBe(
+    heroHpBeforeFinish,
+  );
+  expect(afterSolo.records[0]!.postBattleHeal).toBeUndefined();
 });

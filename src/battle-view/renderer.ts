@@ -589,51 +589,122 @@ export function drawBattle(
     const enemyAlive = b.units.filter((u) => u.enemy && u.hp > 0);
     const boss = enemyAlive.sort((a, bUnit) => bUnit.attributes.MaxHp - a.attributes.MaxHp)[0];
     if (boss) {
-      const hudW = Math.min(430, w * 0.62);
+      const compactHud = h < 180;
+      const hudW = compactHud ? Math.min(500, w * 0.78) : Math.min(440, w * 0.65);
       const hudX = (w - hudW) / 2;
-      const hudY = 10;
-      c.save();
-      c.fillStyle = "#14261ed8";
-      c.strokeStyle = "#d9b978aa";
-      c.lineWidth = 1.5;
-      c.fillRect(hudX, hudY, hudW, 34);
-      c.strokeRect(hudX, hudY, hudW, 34);
-      c.font = "bold 12px sans-serif";
-      c.fillStyle = "#ffe5a8";
-      c.textAlign = "left";
+      const hudY = compactHud ? 4 : 8;
+      const hudH = compactHud ? 32 : 48;
+      const innerW = hudW - 20;
       const castSuffix =
         boss.action && (boss.action.kind === "ultimate" || boss.action.kind === "auto")
           ? ` · 施放【${skillNames ? skillNames(boss.action.skill) : boss.action.skill}】`
           : "";
-      c.fillText(
-        `◆ BOSS · ${names(boss.kind)} · ${boss.rank}阶${castSuffix}`,
-        hudX + 10,
-        hudY + 15,
-      );
-      c.textAlign = "right";
-      c.fillStyle = "#f5ecd7";
-      c.fillText(
-        `${boss.hp} / ${boss.attributes.MaxHp}${boss.barrier > 0 ? ` (+${boss.barrier}盾)` : ""}`,
-        hudX + hudW - 10,
-        hudY + 15,
-      );
-      const innerW = hudW - 20;
-      c.fillStyle = "#0e1a14";
-      c.fillRect(hudX + 10, hudY + 21, innerW, 7);
-      c.fillStyle = "#d96b52";
-      c.fillRect(
-        hudX + 11,
-        hudY + 22,
-        Math.max(0, Math.min(innerW - 2, ((innerW - 2) * boss.hp) / boss.attributes.MaxHp)),
-        5,
-      );
-      if (boss.barrier > 0) {
-        c.fillStyle = "#8ceadf";
+      c.save();
+      c.fillStyle = "#14261ed8";
+      c.strokeStyle = "#d9b978aa";
+      c.lineWidth = 1.5;
+      c.fillRect(hudX, hudY, hudW, hudH);
+      c.strokeRect(hudX, hudY, hudW, hudH);
+      if (compactHud) {
+        c.font = "bold 11px sans-serif";
+        c.fillStyle = "#ffe5a8";
+        c.textAlign = "left";
+        c.fillText(
+          `◆ BOSS · ${names(boss.kind)} · ${boss.rank}阶${castSuffix}`,
+          hudX + 10,
+          hudY + 13,
+        );
+        c.textAlign = "right";
+        const enText = `能 ${Math.floor(boss.energy)}/1000`;
+        c.fillStyle = boss.energy >= 1000 ? "#ffe58f" : "#f2cf7e";
+        c.fillText(enText, hudX + hudW - 10, hudY + 13);
+        const enW = c.measureText(enText).width;
+        c.fillStyle = "#f5ecd7";
+        c.fillText(
+          `${boss.hp}/${boss.attributes.MaxHp}${boss.barrier > 0 ? `(+${boss.barrier}盾)` : ""} · `,
+          hudX + hudW - 10 - enW,
+          hudY + 13,
+        );
+        c.fillStyle = "#0e1a14";
+        c.fillRect(hudX + 10, hudY + 17, innerW, 6);
+        c.fillStyle = "#d96b52";
         c.fillRect(
           hudX + 11,
-          hudY + 22,
-          Math.min(innerW - 2, ((innerW - 2) * boss.barrier) / boss.attributes.MaxHp),
+          hudY + 18,
+          Math.max(0, Math.min(innerW - 2, ((innerW - 2) * boss.hp) / boss.attributes.MaxHp)),
+          4,
+        );
+        if (boss.barrier > 0) {
+          c.fillStyle = "#8ceadf";
+          c.fillRect(
+            hudX + 11,
+            hudY + 18,
+            Math.min(innerW - 2, ((innerW - 2) * boss.barrier) / boss.attributes.MaxHp),
+            2,
+          );
+        }
+        c.fillStyle = "#0e1a14";
+        c.fillRect(hudX + 10, hudY + 25, innerW, 4);
+        c.fillStyle = boss.energy >= 1000 ? "#ffe58f" : "#e6c174";
+        c.fillRect(
+          hudX + 11,
+          hudY + 26,
+          Math.max(0, Math.min(innerW - 2, ((innerW - 2) * boss.energy) / 1000)),
           2,
+        );
+      } else {
+        c.font = "bold 12px sans-serif";
+        c.fillStyle = "#ffe5a8";
+        c.textAlign = "left";
+        c.fillText(
+          `◆ BOSS · ${names(boss.kind)} · ${boss.rank}阶${castSuffix}`,
+          hudX + 10,
+          hudY + 15,
+        );
+        c.textAlign = "right";
+        c.fillStyle = "#f5ecd7";
+        c.fillText(
+          `${boss.hp} / ${boss.attributes.MaxHp}${boss.barrier > 0 ? ` (+${boss.barrier}盾)` : ""}`,
+          hudX + hudW - 10,
+          hudY + 15,
+        );
+        c.fillStyle = "#0e1a14";
+        c.fillRect(hudX + 10, hudY + 20, innerW, 7);
+        c.fillStyle = "#d96b52";
+        c.fillRect(
+          hudX + 11,
+          hudY + 21,
+          Math.max(0, Math.min(innerW - 2, ((innerW - 2) * boss.hp) / boss.attributes.MaxHp)),
+          5,
+        );
+        if (boss.barrier > 0) {
+          c.fillStyle = "#8ceadf";
+          c.fillRect(
+            hudX + 11,
+            hudY + 21,
+            Math.min(innerW - 2, ((innerW - 2) * boss.barrier) / boss.attributes.MaxHp),
+            2,
+          );
+        }
+        c.fillStyle = "#0e1a14";
+        c.fillRect(hudX + 10, hudY + 29, innerW, 5);
+        c.fillStyle = boss.energy >= 1000 ? "#ffe58f" : "#e6c174";
+        c.fillRect(
+          hudX + 11,
+          hudY + 30,
+          Math.max(0, Math.min(innerW - 2, ((innerW - 2) * boss.energy) / 1000)),
+          3,
+        );
+        c.font = "bold 10px sans-serif";
+        c.textAlign = "left";
+        c.fillStyle = "#d8c59e";
+        c.fillText("大招能量", hudX + 10, hudY + 44);
+        c.textAlign = "right";
+        c.fillStyle = boss.energy >= 1000 ? "#ffe58f" : "#f2cf7e";
+        c.fillText(
+          `${Math.floor(boss.energy)} / 1000${boss.energy >= 1000 ? " · 就绪" : ""}`,
+          hudX + hudW - 10,
+          hudY + 44,
         );
       }
       c.restore();

@@ -244,6 +244,10 @@ test("正常资源存档继续挑战10层Boss，结算幂等与阶段1商店解�
     .getByRole("button", { name: "确认战果 · 返回整备", exact: true })
     .click();
   await expect(page.locator("#floor-counter")).toHaveText("11");
+  await page.locator(".party-preview").scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: `${artifacts}/${info.project.name}-boss-after-finish-tower.png`,
+  });
   const gold = await page.locator("#gold-counter").textContent();
   await page.reload();
   await expect(page.locator("#floor-counter")).toHaveText("11");

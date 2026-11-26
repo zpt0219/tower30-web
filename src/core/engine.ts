@@ -14,6 +14,8 @@ import {
   type Command,
   type Event,
   type Member,
+  type PostBattleHealSummary,
+  type PostBattleHealTarget,
   type Result,
   type Run,
   type State,
@@ -130,6 +132,17 @@ export class TowerEngine {
     for (const m of members) m.hp = this.attributes(m).MaxHp;
   }
   getSnapshot() {
+    const victoryBattle =
+      !this.playtest && this.state.battle?.result === "victory"
+        ? this.state.battle
+        : null;
+    const postBattleHealPreview = victoryBattle
+      ? this.computePostBattleHumanHeal(
+          victoryBattle.units.some(
+            (u) => !u.enemy && u.id === "princess" && u.hp > 0,
+          ),
+        )
+      : null;
     return clone({
       ...this.state,
       configHash: this.configHash,
@@ -170,6 +183,7 @@ export class TowerEngine {
       ...(this.postBattleHumanHealRatio() > 0
         ? { postBattleHumanHealRatio: this.postBattleHumanHealRatio() }
         : {}),
+      ...(postBattleHealPreview ? { postBattleHealPreview } : {}),
       playableFloors: this.config.Floors.length,
       completed: !this.playtest && this.state.floor > this.config.Floors.length,
       completion: !this.playtest && this.state.floor > this.config.Floors.length ? {
@@ -293,23 +307,49 @@ export class TowerEngine {
       Object.values(princess?.equipment ?? {}),
     );
   }
-  private applyPostBattleHumanHeal(princessParticipated: boolean) {
-    if (!princessParticipated) return;
+  private computePostBattleHumanHeal(
+    princessParticipatedAndAlive: boolean,
+  ): PostBattleHealSummary | null {
+    if (!princessParticipatedAndAlive) return null;
     const princess = this.member("princess");
-    if (!princess || princess.hp <= 0) return;
+    if (!princess || princess.hp <= 0) return null;
     const ratio = this.postBattleHumanHealRatio();
-    if (ratio <= 0) return;
+    if (ratio <= 0) return null;
+    const targets: PostBattleHealTarget[] = [];
+    let totalGain = 0;
     for (const id of ["hero", "princess"] as const) {
       const m = this.member(id);
-      if (!m || m.hp <= 0) continue;
+      if (!m) continue;
       const maxHp = this.attributes(m).MaxHp;
-      const amount = Math.max(1, Math.round(maxHp * ratio));
-      const gain = Math.min(maxHp - m.hp, amount);
-      if (gain > 0) {
-        m.hp += gain;
-        this.emit("heal", "princess", id, gain);
+      const alive = m.hp > 0;
+      const potential = alive ? Math.max(1, Math.round(maxHp * ratio)) : 0;
+      const gain = alive ? Math.min(maxHp - m.hp, potential) : 0;
+      targets.push({
+        id,
+        before: m.hp,
+        after: m.hp + gain,
+        maxHp,
+        gain,
+        potential,
+        alive,
+      });
+      totalGain += gain;
+    }
+    return { ratio, targets, totalGain };
+  }
+  private applyPostBattleHumanHeal(
+    princessParticipated: boolean,
+  ): PostBattleHealSummary | null {
+    const summary = this.computePostBattleHumanHeal(princessParticipated);
+    if (!summary) return null;
+    for (const t of summary.targets) {
+      if (t.gain > 0) {
+        const m = this.member(t.id);
+        if (m) m.hp = t.after;
+        this.emit("heal", "princess", t.id, t.gain);
       }
     }
+    return summary;
   }
   shopStage() {
     const clearedBosses = this.clearedBosses();
@@ -582,43 +622,50 @@ export class TowerEngine {
         s.checkpoint = null;
         this.emit("retry");
         return "";
-      case "finish":
+      case "finish": {
         if (this.playtest) return "独立测试不结算正式奖励，请返回工作台";
         if (!b || b.result !== "victory") return "尚未赢得本层";
-        s.gold += this.current().Gold;
-        s.equipment.push(...this.config.Floors[s.floor - 1]!.Equipment);
-        s.records.push({
-          floor: s.floor,
-          ticks: b.tick,
-          seconds: this.battleSeconds(b),
-          result: "victory",
-          gold: this.current().Gold,
-          contributions: b.units
-            .filter((u) => !u.enemy)
-            .map((u) => ({
-              id: u.id,
-              damage: u.damage,
-              healing: u.healing,
-              absorbed: u.absorbed,
-              attackEnergy: u.attackEnergy,
-              hurtEnergy: u.hurtEnergy,
-              killEnergy: u.killEnergy,
-              ultimates: u.ultimates,
-              criticals: u.criticals,
-              dodges: u.dodges,
-              interrupts: u.interrupts,
-              staggers: u.staggers,
-            })),
-        });
+        const clearedFloor = s.floor;
+        const floorGold = this.current().Gold;
+        const contributions = b.units
+          .filter((u) => !u.enemy)
+          .map((u) => ({
+            id: u.id,
+            damage: u.damage,
+            healing: u.healing,
+            absorbed: u.absorbed,
+            attackEnergy: u.attackEnergy,
+            hurtEnergy: u.hurtEnergy,
+            killEnergy: u.killEnergy,
+            ultimates: u.ultimates,
+            criticals: u.criticals,
+            dodges: u.dodges,
+            interrupts: u.interrupts,
+            staggers: u.staggers,
+          }));
         const princessSurvivedInBattle = b.units.some(
           (u) => !u.enemy && u.id === "princess" && u.hp > 0,
         );
+        s.gold += floorGold;
+        s.equipment.push(...this.config.Floors[s.floor - 1]!.Equipment);
         s.floor++;
         s.battle = null;
         s.checkpoint = null;
-        this.applyPostBattleHumanHeal(princessSurvivedInBattle);
+        const postBattleHeal = this.applyPostBattleHumanHeal(
+          princessSurvivedInBattle,
+        );
+        s.records.push({
+          floor: clearedFloor,
+          ticks: b.tick,
+          seconds: this.battleSeconds(b),
+          result: "victory",
+          gold: floorGold,
+          contributions,
+          ...(postBattleHeal ? { postBattleHeal } : {}),
+        });
         this.emit("finish");
         return "";
+      }
     }
     if (this.playtest)
       return "独立测试不进行经济交易，请返回工作台修改测试设置";
@@ -2329,7 +2376,7 @@ export class TowerEngine {
             equipment: {},
           };
           s.members.push(m);
-          m.hp = Math.trunc((this.attributes(m).MaxHp + 1) / 2);
+          m.hp = this.attributes(m).MaxHp;
           s.souls[group.Species]!--;
           this.emit("collect", m.id);
         }
